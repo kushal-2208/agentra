@@ -14,19 +14,25 @@ agentra/
 ├── docs/
 │   └── CONTRACT.md       # Shared schema, REST API, WebSocket, and interface contract
 ├── backend/
+│   ├── pytest.ini        # Pytest configuration
 │   ├── requirements.txt  # Pinned Python dependencies
 │   ├── app/
 │   │   ├── main.py       # FastAPI app, CORS, lifespan, router registration
 │   │   ├── config.py     # Root .env loader and constants
-│   │   ├── database.py   # SQLite engine and short-lived session helper
+│   │   ├── database.py   # PostgreSQL engine and short-lived session helper
 │   │   ├── models.py     # SQLModel tables and UTC "Z" timestamp serializer
+│   │   ├── seed.py       # Reusable idempotent default agent seeding
 │   │   ├── status.py     # Status transitions and 5s background checker
 │   │   ├── ws.py         # WebSocket manager and broadcaster
 │   │   ├── notifier.py   # Telegram alert helper (Member 2)
 │   │   ├── process_manager.py # Subprocess Start/Stop/Restart manager (Member 2)
 │   │   └── routers/      # API routes (heartbeat, agents, alerts, control, history)
+│   ├── scripts/
+│   │   ├── check_db.py   # Verify PostgreSQL connection (--test for test DB)
+│   │   └── reset_db.py   # Safely drop, recreate, and re-seed Agentra tables
 │   └── tests/
-│       └── test_api.py   # FastAPI TestClient API tests
+│       ├── conftest.py   # Isolated PostgreSQL test DB fixture
+│       └── test_api.py   # FastAPI TestClient API & seeding tests
 ├── agents/
 │   └── agent.py          # Single agent script launched with agent name argument
 └── frontend/
@@ -42,59 +48,71 @@ agentra/
 
 ## Team Ownership
 
-- **Member 1:** Backend core (`main.py`, `config.py`, `database.py`, `models.py`, `status.py`, `ws.py`, `routers/heartbeat.py`, `routers/agents.py`, `routers/alerts.py`), API tests, `docs/CONTRACT.md`, and repo setup.
+- **Member 1:** Backend core (`main.py`, `config.py`, `database.py`, `models.py`, `seed.py`, `status.py`, `ws.py`, `scripts/`, `routers/heartbeat.py`, `routers/agents.py`, `routers/alerts.py`), API tests, `docs/CONTRACT.md`, and repo setup.
 - **Member 2:** Agent runner (`agents/agent.py`), subprocess management (`process_manager.py`, `routers/control.py`), history endpoint (`routers/history.py`), Telegram alerts (`notifier.py`), and `frontend/src/components/History.jsx`.
 - **Member 3:** Frontend dashboard UI/UX (`frontend/src/`), WebSocket live updates, status filter, alert bell, toasts, and browser notifications.
 
 ---
 
+## Windows PostgreSQL Setup
+
+1. **Install PostgreSQL and pgAdmin:**
+   Install PostgreSQL (version 15 or 16+) for Windows along with **pgAdmin 4** (included in the standard EDB Windows installer). Keep the default port `5432` and ensure the PostgreSQL Windows service is running.
+2. **Choose or create a PostgreSQL user:**
+   You can either use your existing PostgreSQL user or create a dedicated user in pgAdmin (`Login/Group Roles > Create > Login/Group Role...`) with login privileges.
+3. **Create the two databases (`agentra` and `agentra_test`):**
+   - Open **pgAdmin 4** -> expand **Servers** -> **PostgreSQL** -> right-click **Databases** -> **Create > Database...**
+   - Create `agentra` (for the live application).
+   - Create `agentra_test` (isolated database for `pytest`; must end with `_test`).
+4. **Configure root `.env`:**
+   From `d:\Kushal\Projects\agentra`, copy `.env.example` to `.env`:
+   ```powershell
+   copy .env.example .env
+   ```
+   Set `DATABASE_URL` and `TEST_DATABASE_URL` in `.env` using this format (never commit `.env`):
+   ```env
+   DATABASE_URL=postgresql+psycopg://USER:PASSWORD@localhost:5432/agentra
+   TEST_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@localhost:5432/agentra_test
+   ```
+   > **Special Characters in Passwords:** If your database password contains special URL characters, you MUST URL-encode them in `.env`:
+   > `@` -> `%40`, `:` -> `%3A`, `/` -> `%2F`, `#` -> `%23`, `?` -> `%3F`, `%` -> `%25`
+
+---
+
 ## Setup & Run (Windows PowerShell)
 
-### 1. Environment File
-From `d:\Kushal\Projects\agentra`:
-```powershell
-copy .env.example .env
-```
-By default `LLM_PROVIDER=mock` works without any API keys.
-
-### 2. Backend Setup & Run
+### 1. Backend Setup & Database Checks
 From `d:\Kushal\Projects\agentra\backend`:
 ```powershell
 python -m venv venv
 .\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\python.exe scripts\check_db.py
+.\venv\Scripts\python.exe scripts\check_db.py --test
+```
+Start the backend server:
+```powershell
 .\venv\Scripts\uvicorn.exe app.main:app --port 8000
 ```
 > **Important Windows `--reload` Note:** Always run `uvicorn` **without** `--reload` when testing Start/Stop/Restart of agent subprocesses. On Windows, `--reload` spawns a parent reloader process and can leave agent subprocesses running if reloaded or interrupted.
 
-If your PowerShell Execution Policy allows activating the virtual environment directly, you can also run:
+### 2. Run Tests (uses `agentra_test` only)
+From `d:\Kushal\Projects\agentra\backend`:
 ```powershell
-.\venv\Scripts\Activate.ps1
-uvicorn app.main:app --port 8000
+.\venv\Scripts\pytest.exe -v
 ```
+(`conftest.py` aborts automatically unless `TEST_DATABASE_URL` ends in `_test` and differs from `DATABASE_URL`.)
 
-### 3. Frontend Setup & Run
+### 3. Reset Main Database (`agentra`)
+From `d:\Kushal\Projects\agentra\backend`:
+```powershell
+.\venv\Scripts\python.exe scripts\reset_db.py
+```
+This drops only the Agentra tables (`alert`, `statushistory`, `agent`), recreates them, and re-seeds the 3 default agents (after asking you to type `agentra` to confirm, or pass `--yes`). It refuses to run unless the host is `localhost` or `127.0.0.1`.
+
+### 4. Frontend Setup & Run
 From `d:\Kushal\Projects\agentra\frontend`:
 ```powershell
 npm.cmd install
 npm.cmd run dev
 ```
 *(If PowerShell does not block `.ps1` scripts on your machine, `npm install` and `npm run dev` also work.)*
-
----
-
-## Manual Smoke Test Steps (Current Scaffold)
-
-1. **Start Backend (Terminal 1):**
-   Run `.\venv\Scripts\uvicorn.exe app.main:app --port 8000` inside `backend\`.
-   Open `http://127.0.0.1:8000/health` and `http://127.0.0.1:8000/docs`.
-2. **Verify Seeded Agents:**
-   In `/docs`, execute `GET /agents`. Confirm 3 agents (`Support Bot`, `Data Analyzer`, `Code Helper`), all with status `"inactive"` and UTC timestamps ending in `"Z"` (or `null` for `last_heartbeat`).
-3. **Verify Stub Route:**
-   In `/docs`, execute `POST /heartbeat` and confirm it returns HTTP `501`.
-4. **Start Frontend (Terminal 2):**
-   Run `npm.cmd run dev` inside `frontend\` and open `http://localhost:5173`.
-   Confirm `Backend: connected` appears in green. Stop the backend (`Ctrl+C`) and refresh the page to confirm `Backend: not reachable` appears in red.
-5. **Run Backend Tests:**
-   From `backend\`, run `.\venv\Scripts\pytest.exe`.
-6. **Reset Database:**
-   Stop the backend, delete `backend\agentra.db`, and start the backend again to re-seed fresh tables.

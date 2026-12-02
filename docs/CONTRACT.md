@@ -7,7 +7,7 @@
 ## 1. Architecture & Local URLs
 **Owner: Member 1**
 
-- **Backend URL:** `http://127.0.0.1:8000` (FastAPI + Uvicorn + SQLite)
+- **Backend URL:** `http://127.0.0.1:8000` (FastAPI + Uvicorn + PostgreSQL)
 - **Frontend URL:** `http://localhost:5173` (React + Vite + Tailwind CSS v4)
 - **Allowed CORS Origins:**
   - `http://localhost:5173`
@@ -33,6 +33,8 @@
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
+| `DATABASE_URL` | *(required)* | PostgreSQL connection URL for main DB (`postgresql+psycopg://USER:PASSWORD@localhost:5432/agentra`). URL-encode special password characters (`@`=`%40`, `:`=`%3A`, `/`=`%2F`, `#`=`%23`, `?`=`%3F`, `%`=`%25`). |
+| `TEST_DATABASE_URL` | *(required for tests)* | PostgreSQL connection URL for tests (`postgresql+psycopg://USER:PASSWORD@localhost:5432/agentra_test`). Must end with `_test` and differ from `DATABASE_URL`. |
 | `LLM_PROVIDER` | `mock` | `mock` (no API call or key), `groq` (primary hosted LLM), or `gemini` (backup). |
 | `LLM_API_KEY` | `""` | API key for Groq or Gemini. Empty in `mock` mode and `.env.example`. |
 | `LLM_MODEL` | `openai/gpt-oss-20b` | Model name used by the hosted LLM client. |
@@ -43,42 +45,42 @@
 
 ---
 
-## 3. Database Schema (SQLite / SQLModel)
+## 3. Database Schema (PostgreSQL / SQLModel)
 **Owner: Member 1**
 
-- Database file: `backend/agentra.db` (never committed).
+- **Database engine:** PostgreSQL (`agentra` for app runtime, `agentra_test` for `pytest` runs) via `psycopg` (`postgresql+psycopg://...`) with `pool_pre_ping=True`.
 - **Concurrency rule:** Open a short-lived SQLModel `Session` inside each request handler and each background checker tick; never share a single `Session` across async tasks or requests.
-- **Timestamp rule:** Store all datetimes in timezone-aware UTC (`datetime.now(timezone.utc)` via `models.utc_now()`, required by SQLModel's `UTCDateTime`). Return all timestamps in JSON responses as ISO-8601 UTC strings ending in `"Z"` (for example, `2026-12-02T10:15:30Z`) via `models.serialize_utc()` so JavaScript `Date` does not interpret naive strings as local time.
+- **Timestamp rule:** Store all datetimes as timezone-aware UTC (`TIMESTAMP WITH TIME ZONE` in PostgreSQL via `datetime.now(timezone.utc)` / `models.utc_now()`). Return all timestamps in JSON responses as ISO-8601 UTC strings ending in `"Z"` (for example, `2026-12-02T10:15:30Z`) via `models.serialize_utc()` so JavaScript `Date` does not interpret strings as local time.
 
 ### Table: `agent`
-| Column | Type | Constraints / Default | Notes |
-| :--- | :--- | :--- | :--- |
-| `id` | `int` | Primary key | Auto-increment |
-| `name` | `str` | Unique, indexed, not null | Exact match for `agent.py` CLI arg and `/heartbeat` |
-| `description` | `str` | Not null | Shown on dashboard card |
-| `status` | `str` | Default `"inactive"` | Lowercase only: `"active"`, `"fault"`, `"inactive"` |
-| `cpu` | `float` | Default `0.0` | Last reported CPU % |
-| `memory` | `float` | Default `0.0` | Last reported memory % |
-| `error_count` | `int` | Default `0` | Increments ONLY on transition into `"fault"` caused by `"error"` heartbeat |
-| `last_heartbeat` | `datetime \| None` | Nullable | UTC timestamp of last accepted heartbeat |
+| Column | Python Type | PostgreSQL Type | Constraints / Default | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `int` | `integer` | Primary key | Auto-increment |
+| `name` | `str` | `character varying` | Unique (`uq_agent_name`), not null | Exact match for `agent.py` CLI arg and `/heartbeat` |
+| `description` | `str` | `character varying` | Not null | Shown on dashboard card |
+| `status` | `str` | `character varying` | Not null, default `"inactive"` | Lowercase only: `"active"`, `"fault"`, `"inactive"` |
+| `cpu` | `float` | `double precision` | Not null, default `0.0` | Last reported CPU % |
+| `memory` | `float` | `double precision` | Not null, default `0.0` | Last reported memory % |
+| `error_count` | `int` | `integer` | Not null, default `0` | Increments ONLY on transition into `"fault"` caused by `"error"` heartbeat |
+| `last_heartbeat` | `datetime \| None` | `timestamp with time zone` | Nullable | UTC timestamp of last accepted heartbeat |
 
 ### Table: `statushistory`
-| Column | Type | Constraints / Default | Notes |
-| :--- | :--- | :--- | :--- |
-| `id` | `int` | Primary key | Auto-increment |
-| `agent_id` | `int` | Foreign key (`agent.id`), indexed | Owner agent |
-| `status` | `str` | Not null | `"active"`, `"fault"`, or `"inactive"` |
-| `started_at` | `datetime` | Not null (UTC) | Period start |
-| `ended_at` | `datetime \| None` | Nullable (UTC) | `null` while this status period is currently open |
+| Column | Python Type | PostgreSQL Type | Constraints / Default | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `int` | `integer` | Primary key | Auto-increment |
+| `agent_id` | `int` | `integer` | Foreign key (`agent.id`), indexed, not null | Owner agent |
+| `status` | `str` | `character varying` | Not null | `"active"`, `"fault"`, or `"inactive"` |
+| `started_at` | `datetime` | `timestamp with time zone` | Not null | Period start (UTC) |
+| `ended_at` | `datetime \| None` | `timestamp with time zone` | Nullable | `null` while this status period is currently open |
 
 ### Table: `alert`
-| Column | Type | Constraints / Default | Notes |
-| :--- | :--- | :--- | :--- |
-| `id` | `int` | Primary key | Auto-increment |
-| `agent_id` | `int` | Foreign key (`agent.id`), indexed | Owner agent |
-| `message` | `str` | Not null | Format: `"<agent name> FAULT: <reason>"` |
-| `created_at` | `datetime` | Not null (UTC) | Alert timestamp |
-| `acknowledged` | `bool` | Default `false` | Set to `true` via `POST /alerts/{id}/ack` |
+| Column | Python Type | PostgreSQL Type | Constraints / Default | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `id` | `int` | `integer` | Primary key | Auto-increment |
+| `agent_id` | `int` | `integer` | Foreign key (`agent.id`), indexed, not null | Owner agent |
+| `message` | `str` | `character varying` | Not null | Format: `"<agent name> FAULT: <reason>"` |
+| `created_at` | `datetime` | `timestamp with time zone` | Not null | Alert timestamp (UTC) |
+| `acknowledged` | `bool` | `boolean` | Not null, default `false` | Set to `true` via `POST /alerts/{id}/ack` |
 
 ---
 

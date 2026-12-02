@@ -1,0 +1,263 @@
+# Agentra Shared System Contract
+
+> **Purpose:** Single source of truth for database tables, status rules, REST API endpoints, WebSocket events, and cross-member code interfaces across all three laptops. Any change to a table, endpoint, or event format MUST update this document.
+
+---
+
+## 1. Architecture & Local URLs
+**Owner: Member 1**
+
+- **Backend URL:** `http://127.0.0.1:8000` (FastAPI + Uvicorn + SQLite)
+- **Frontend URL:** `http://localhost:5173` (React + Vite + Tailwind CSS v4)
+- **Allowed CORS Origins:**
+  - `http://localhost:5173`
+  - `http://127.0.0.1:5173`
+- **Pre-seeded Agents:**
+  On startup, if the `agent` table is empty, the backend creates these 3 agents with status `"inactive"`, `cpu = 0.0`, `memory = 0.0`, `error_count = 0`, `last_heartbeat = null`, and creates one initial `statushistory` row per agent (`status = "inactive"`, `started_at = now (UTC)`, `ended_at = null`):
+  1. `Support Bot` — Handles customer support Q&A prompts.
+  2. `Data Analyzer` — Summarizes and analyzes structured metrics.
+  3. `Code Helper` — Assists with code explanation and snippets.
+- **Cross-OS / Windows Rules:**
+  - All team laptops run Windows (commands written for Windows PowerShell without `&&`).
+  - Subprocess spawning MUST use `sys.executable` and `pathlib.Path` computed from file location (`Path(__file__).resolve()`), never hard-coded `"python"` or relative working directory paths.
+  - Run `uvicorn app.main:app --port 8000` **without** `--reload` when testing process Start/Stop/Restart on Windows so the reloader does not leave orphaned agent subprocesses.
+
+---
+
+## 2. Environment Variables (`.env`)
+**Owner: Member 1**
+
+- A `.env` file lives at the project root (`agentra/.env`) and is **never committed**.
+- `.env.example` at the project root **is committed** and contains no real secrets.
+- Both `backend/app/config.py` and `agents/agent.py` load the root `.env` using an explicit path computed from `Path(__file__).resolve()`, so execution works from any working directory.
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `LLM_PROVIDER` | `mock` | `mock` (no API call or key), `groq` (primary hosted LLM), or `gemini` (backup). |
+| `LLM_API_KEY` | `""` | API key for Groq or Gemini. Empty in `mock` mode and `.env.example`. |
+| `LLM_MODEL` | `openai/gpt-oss-20b` | Model name used by the hosted LLM client. |
+| `TASK_EVERY` | `120` | Seconds between scheduled LLM calls when healthy. |
+| `HEARTBEAT_TIMEOUT` | `15` | Seconds without a heartbeat before an `active` agent is marked `fault`. |
+| `TELEGRAM_TOKEN` | `""` | Telegram Bot token for fault alerts. Empty disables Telegram silently. |
+| `TELEGRAM_CHAT_ID` | `""` | Target Telegram chat ID for fault alerts. |
+
+---
+
+## 3. Database Schema (SQLite / SQLModel)
+**Owner: Member 1**
+
+- Database file: `backend/agentra.db` (never committed).
+- **Concurrency rule:** Open a short-lived SQLModel `Session` inside each request handler and each background checker tick; never share a single `Session` across async tasks or requests.
+- **Timestamp rule:** Store all datetimes in timezone-aware UTC (`datetime.now(timezone.utc)` via `models.utc_now()`, required by SQLModel's `UTCDateTime`). Return all timestamps in JSON responses as ISO-8601 UTC strings ending in `"Z"` (for example, `2026-12-02T10:15:30Z`) via `models.serialize_utc()` so JavaScript `Date` does not interpret naive strings as local time.
+
+### Table: `agent`
+| Column | Type | Constraints / Default | Notes |
+| :--- | :--- | :--- | :--- |
+| `id` | `int` | Primary key | Auto-increment |
+| `name` | `str` | Unique, indexed, not null | Exact match for `agent.py` CLI arg and `/heartbeat` |
+| `description` | `str` | Not null | Shown on dashboard card |
+| `status` | `str` | Default `"inactive"` | Lowercase only: `"active"`, `"fault"`, `"inactive"` |
+| `cpu` | `float` | Default `0.0` | Last reported CPU % |
+| `memory` | `float` | Default `0.0` | Last reported memory % |
+| `error_count` | `int` | Default `0` | Increments ONLY on transition into `"fault"` caused by `"error"` heartbeat |
+| `last_heartbeat` | `datetime \| None` | Nullable | UTC timestamp of last accepted heartbeat |
+
+### Table: `statushistory`
+| Column | Type | Constraints / Default | Notes |
+| :--- | :--- | :--- | :--- |
+| `id` | `int` | Primary key | Auto-increment |
+| `agent_id` | `int` | Foreign key (`agent.id`), indexed | Owner agent |
+| `status` | `str` | Not null | `"active"`, `"fault"`, or `"inactive"` |
+| `started_at` | `datetime` | Not null (UTC) | Period start |
+| `ended_at` | `datetime \| None` | Nullable (UTC) | `null` while this status period is currently open |
+
+### Table: `alert`
+| Column | Type | Constraints / Default | Notes |
+| :--- | :--- | :--- | :--- |
+| `id` | `int` | Primary key | Auto-increment |
+| `agent_id` | `int` | Foreign key (`agent.id`), indexed | Owner agent |
+| `message` | `str` | Not null | Format: `"<agent name> FAULT: <reason>"` |
+| `created_at` | `datetime` | Not null (UTC) | Alert timestamp |
+| `acknowledged` | `bool` | Default `false` | Set to `true` via `POST /alerts/{id}/ack` |
+
+---
+
+## 4. Status Rules & Lifecycle Behavior
+**Owner: Member 1**
+
+Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
+
+1. **State-change-only history and alerts:**
+   - A new `statushistory` row (closing the previous open row by setting `ended_at = now`) is created **only when an agent's status actually changes**.
+   - If the incoming status equals the agent's current status, update ONLY `cpu`, `memory`, and `last_heartbeat` (and emit `"metrics"` over WebSocket). Do NOT create a history row or an alert.
+2. **Heartbeat with `status: "error"`:**
+   - Target status is `"fault"`.
+   - Increment `error_count` by `1`, create an `alert` row, trigger `notifier.send_telegram_alert()`, and broadcast `"alert"` + `"status"` WebSocket events **ONLY if the status actually changed into `"fault"`**.
+   - Repeated `"error"` heartbeats while the agent is already in `"fault"` update ONLY `cpu`, `memory`, and `last_heartbeat` (and broadcast `"metrics"`).
+3. **Heartbeat with `status: "ok"` (including auto-recovery):**
+   - Target status is `"active"`.
+   - If the agent was `"fault"` or `"inactive"`, this transitions it to `"active"` (closes the old history row, opens an `"active"` history row, broadcasts `"status"` over WebSocket, and creates **NO alert**).
+4. **Background timeout checker:**
+   - Runs every `CHECK_INTERVAL = 5` seconds.
+   - Applies ONLY to agents whose current status is `"active"`.
+   - If `(now_utc - last_heartbeat) > HEARTBEAT_TIMEOUT` (15 seconds), transitions the agent to `"fault"` with reason `"heartbeat lost"`.
+   - Does **NOT** increment `error_count` (`error_count` tracks agent-reported errors only).
+   - Agent remains `"fault"` until an `"ok"` heartbeat arrives or the user stops/restarts it.
+5. **Stop & 10-second post-stop cooldown:**
+   - `Stop` sets status to `"inactive"`, closes the current history row, opens an `"inactive"` history row, and records an in-memory `stopped_at[agent_id]` timestamp.
+   - For `STOP_IGNORE_SECONDS = 10` seconds after Stop, `POST /heartbeat` for that agent is ignored and returns HTTP `200` with `{"status": "ignored"}` (never an error), preventing late in-flight heartbeats from flipping a stopped agent back to `"active"`.
+   - After 10 seconds, heartbeats are accepted normally (allowing manual CLI testing of `agent.py`).
+   - `Start` and `Restart` MUST immediately clear `stopped_at[agent_id]` so the newly started process is never ignored.
+6. **Alert message format:**
+   - Always `"<agent name> FAULT: <reason>"` (for example, `"Support Bot FAULT: heartbeat lost"` or `"Data Analyzer FAULT: Groq 429 rate limit"`).
+
+---
+
+## 5. REST API Endpoints
+**Owner: Member 1**
+
+### `GET /health` *(Member 1)*
+- **Response `200`:** `{"status": "ok", "service": "agentra"}`
+
+### `POST /heartbeat` *(Member 1)*
+- **Request JSON:**
+  ```json
+  {
+    "name": "Support Bot",
+    "status": "ok",
+    "cpu": 12.4,
+    "memory": 41.2,
+    "error": null
+  }
+  ```
+  - `status` must be `"ok"` or `"error"`.
+  - `error` is an optional string describing the failure when `status == "error"`.
+- **Responses:**
+  - `404` if `name` does not match an existing seeded agent (never auto-create agents).
+  - `200` `{"status": "ignored"}` if within 10s of a Stop command.
+  - `200` `{"status": "<current agent status>"}` otherwise.
+
+### `GET /agents` *(Member 1)*
+- **Response `200`:** JSON array of agents ordered by `id`:
+  ```json
+  [
+    {
+      "id": 1,
+      "name": "Support Bot",
+      "description": "Handles customer support Q&A prompts.",
+      "status": "inactive",
+      "cpu": 0.0,
+      "memory": 0.0,
+      "error_count": 0,
+      "last_heartbeat": null
+    }
+  ]
+  ```
+
+### `POST /agents/{id}/start` | `POST /agents/{id}/stop` | `POST /agents/{id}/restart` *(Member 2)*
+- **Responses:**
+  - `404` if `id` does not exist.
+  - `200` with updated agent status payload (for example, `{"id": 1, "name": "Support Bot", "status": "inactive"}`).
+
+### `GET /agents/{id}/history` *(Member 2)*
+- **Responses:**
+  - `404` if `id` does not exist.
+  - `200`:
+    ```json
+    {
+      "rows": [
+        {
+          "id": 2,
+          "status": "active",
+          "started_at": "2026-12-02T10:00:00Z",
+          "ended_at": null
+        }
+      ],
+      "seconds_by_status": {
+        "active": 120.5,
+        "inactive": 45.0,
+        "fault": 15.0
+      },
+      "uptime_percent": 66.76
+    }
+    ```
+  - `rows` are ordered **newest first** (`started_at` descending).
+  - The currently open row has `ended_at: null`, and its elapsed seconds are computed up to `now (UTC)` so live values are never stale.
+  - `uptime_percent = round((active_seconds / total_seconds) * 100, 2)` when `total_seconds > 0`, else `0.0`.
+
+### `GET /alerts` *(Member 1)*
+- **Response `200`:** List of alert objects (newest first), each containing:
+  ```json
+  [
+    {
+      "id": 1,
+      "agent_id": 1,
+      "agent": "Support Bot",
+      "message": "Support Bot FAULT: heartbeat lost",
+      "created_at": "2026-12-02T10:15:30Z",
+      "acknowledged": false
+    }
+  ]
+  ```
+
+### `POST /alerts/{id}/ack` *(Member 1)*
+- **Responses:**
+  - `404` if alert `id` does not exist.
+  - `200` with the updated alert object (`acknowledged: true`).
+
+---
+
+## 6. WebSocket Protocol (`/ws`)
+**Owner: Member 1**
+
+- Endpoint: `ws://127.0.0.1:8000/ws`
+- Every message sent by the backend is JSON containing `type`, `agent_id`, and `agent` (the exact agent name):
+  1. **Status change:**
+     ```json
+     {"type": "status", "agent_id": 1, "agent": "Support Bot", "old_status": "active", "status": "fault"}
+     ```
+  2. **Metrics update:**
+     ```json
+     {"type": "metrics", "agent_id": 1, "agent": "Support Bot", "cpu": 14.2, "memory": 42.1, "error_count": 0, "last_heartbeat": "2026-12-02T10:15:30Z"}
+     ```
+  3. **Fault alert:**
+     ```json
+     {"type": "alert", "id": 1, "agent_id": 1, "agent": "Support Bot", "message": "Support Bot FAULT: heartbeat lost", "created_at": "2026-12-02T10:15:30Z"}
+     ```
+- **Frontend Reconnect Rule:** Whenever `/ws` connects or reconnects, the frontend MUST re-fetch `GET /agents` and `GET /alerts` so UI state never stays stale after a backend restart.
+
+---
+
+## 7. Cross-Member Module & Component Interfaces
+**Owner: Member 1**
+
+- **`backend/app/status.py` (`Member 1`):**
+  - `async def set_status(session: Session, agent: Agent, new_status: str, reason: str | None = None, count_error: bool = False) -> bool`
+  - Handles status-change detection, `statushistory` updates, `error_count` (when `count_error=True` and transitioning into `"fault"`), `alert` creation, WebSocket broadcasts, and calling `notifier.send_telegram_alert(message)` via `asyncio.to_thread`.
+  - Also exposes `mark_stopped(agent_id: int)`, `clear_stopped(agent_id: int)`, `is_stop_ignored(agent_id: int) -> bool`, and `start_checker()` / `stop_checker()`.
+- **`backend/app/notifier.py` (`Member 2`):**
+  - `def send_telegram_alert(text: str) -> None`
+  - Uses `requests.post(..., timeout=5)`. Silently does nothing if `TELEGRAM_TOKEN` (or `TELEGRAM_CHAT_ID`) is empty. Called via `asyncio.to_thread` so it never blocks the event loop.
+- **`backend/app/process_manager.py` (`Member 2`):**
+  - `def start(agent_name: str) -> int | None`
+  - `def stop(agent_name: str) -> bool`
+  - `def restart(agent_name: str) -> int | None`
+  - `def stop_all() -> None` — terminates every agent subprocess started by this backend; called in FastAPI's lifespan shutdown handler.
+- **`frontend/src/components/History.jsx` (`Member 2`):**
+  - Accepts `agentId` prop (`function History({ agentId })`) and fetches `GET http://127.0.0.1:8000/agents/${agentId}/history` to render the Recharts donut chart, uptime %, and history table.
+
+---
+
+## 8. Agent Runner CLI & Runtime Contract (`agents/agent.py`)
+**Owner: Member 1**
+
+- **CLI Invocation:**
+  `<backend venv python> agents/agent.py "<Agent Name>"`
+  Example: `.\backend\venv\Scripts\python.exe agents\agent.py "Support Bot"`
+- **Heartbeat Loop:** Sends `POST http://127.0.0.1:8000/heartbeat` every `5` seconds with `psutil` CPU % and memory %.
+- **LLM Cadence & Failure Behavior:**
+  - Executes a lightweight role-specific prompt against `LLM_PROVIDER` (`groq`, `gemini`, or `mock`) every `TASK_EVERY` seconds (default `120`).
+  - `LLM_PROVIDER=mock` requires no API key and makes no external network call; it may simulate failures for testing.
+  - Remembers the result of its most recent LLM call:
+    - While the latest LLM call failed (401, 429, timeout, or simulated error), **every** 5-second heartbeat sends `status: "error"` with that same error message, and the agent retries the LLM call after **30 seconds** instead of `TASK_EVERY` (120 seconds).
+    - Once the next LLM call succeeds, the agent resumes sending `status: "ok"` and returns to the normal `TASK_EVERY` (120s) interval.

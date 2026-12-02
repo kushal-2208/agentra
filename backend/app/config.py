@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from sqlalchemy.engine import make_url
 
 # Resolve paths relative to this file so commands work from any working folder.
 APP_DIR = Path(__file__).resolve().parent
@@ -12,8 +13,29 @@ ROOT_DIR = BACKEND_DIR.parent
 ENV_PATH = ROOT_DIR / ".env"
 load_dotenv(dotenv_path=ENV_PATH)
 
-DB_PATH = BACKEND_DIR / "agentra.db"
-DATABASE_URL = f"sqlite:///{DB_PATH.as_posix()}"
+
+def get_database_url(use_test: bool = False) -> str:
+    """Return DATABASE_URL or TEST_DATABASE_URL from root .env, failing clearly if unset."""
+    var_name = "TEST_DATABASE_URL" if use_test else "DATABASE_URL"
+    raw_url = os.getenv(var_name, "").strip()
+    if not raw_url:
+        raise RuntimeError(
+            f"Missing required environment variable: {var_name}. "
+            f"Please set {var_name} in the root .env file."
+        )
+    if raw_url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + raw_url[len("postgresql://"):]
+    if raw_url.startswith("postgres://"):
+        return "postgresql+psycopg://" + raw_url[len("postgres://"):]
+    return raw_url
+
+
+def mask_database_url(raw_url: str) -> str:
+    """Return the database connection URL with its password hidden."""
+    return make_url(raw_url).render_as_string(hide_password=True)
+
+
+DATABASE_URL = get_database_url(use_test=False)
 
 AGENT_SCRIPT_PATH = ROOT_DIR / "agents" / "agent.py"
 

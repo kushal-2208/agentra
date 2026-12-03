@@ -169,10 +169,13 @@ Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
       "cpu": 0.0,
       "memory": 0.0,
       "error_count": 0,
-      "last_heartbeat": null
+      "last_heartbeat": null,
+      "status_since": "2026-12-02T10:00:00Z"
     }
   ]
   ```
+  - `status_since`: `started_at` of the agent's currently open `statushistory` row as a UTC `"Z"` ISO-8601 string.
+  - `last_heartbeat`: `null` until the first accepted heartbeat, then UTC `"Z"` ISO-8601 string.
 
 ### `POST /agents/{id}/start` | `POST /agents/{id}/stop` | `POST /agents/{id}/restart` *(Member 2)*
 - **Responses:**
@@ -206,24 +209,58 @@ Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
   - `uptime_percent = round((active_seconds / total_seconds) * 100, 2)` when `total_seconds > 0`, else `0.0`.
 
 ### `GET /alerts` *(Member 1)*
-- **Response `200`:** List of alert objects (newest first), each containing:
-  ```json
-  [
-    {
-      "id": 1,
-      "agent_id": 1,
-      "agent": "Support Bot",
-      "message": "Support Bot FAULT: heartbeat lost",
-      "created_at": "2026-12-02T10:15:30Z",
-      "acknowledged": false
-    }
-  ]
-  ```
+- **Query Parameters:**
+  - `acknowledged` *(optional `bool`)*: filter by `true` or `false`.
+  - `agent_id` *(optional `int`)*: filter to alerts for one agent (returns `[]` if no match).
+  - `limit` *(optional `int`, default `50`, min `1`, max `200`)*: maximum number of alerts returned.
+- **Ordering:** Newest first (`created_at` descending, then `id` descending).
+- **Responses:**
+  - `200`: List of alert objects:
+    ```json
+    [
+      {
+        "id": 1,
+        "agent_id": 1,
+        "agent": "Support Bot",
+        "message": "Support Bot FAULT: heartbeat lost",
+        "created_at": "2026-12-02T10:15:30Z",
+        "acknowledged": false
+      }
+    ]
+    ```
+  - `422`: Invalid query parameter (e.g. `limit=0`, `limit=201`, invalid `acknowledged` or `agent_id`).
 
 ### `POST /alerts/{id}/ack` *(Member 1)*
+- **Path Parameter:** `id` (`int`).
+- **Behavior:** Marks the alert acknowledged (idempotent: acknowledging an already-acknowledged alert returns `200`). Never changes agent status, history rows, or `error_count`.
 - **Responses:**
+  - `200`:
+    ```json
+    {
+      "ok": true,
+      "alert": {
+        "id": 1,
+        "agent_id": 1,
+        "agent": "Support Bot",
+        "message": "Support Bot FAULT: heartbeat lost",
+        "created_at": "2026-12-02T10:15:30Z",
+        "acknowledged": true
+      }
+    }
+    ```
   - `404` if alert `id` does not exist.
-  - `200` with the updated alert object (`acknowledged: true`).
+  - `422` if `id` is not an integer.
+
+### `POST /alerts/ack-all` *(Member 1)*
+- **Behavior:** Acknowledges all unacknowledged alerts in a single database update statement.
+- **Response `200`:**
+  ```json
+  {
+    "ok": true,
+    "acknowledged": 2
+  }
+  ```
+  *(Returns `"acknowledged": 0` if no unacknowledged alerts remain.)*
 
 ---
 

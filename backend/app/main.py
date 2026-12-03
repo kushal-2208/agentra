@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import database, process_manager
+from app import config, database, process_manager, status
 from app.config import ALLOWED_ORIGINS
 from app.routers import agents, alerts, control, heartbeat, history
 from app.seed import seed_initial_agents
@@ -18,12 +18,16 @@ logging.basicConfig(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize database tables and seed agents on startup; stop subprocesses on shutdown."""
+    """Initialize DB, reset stale statuses, start checker, and clean up on shutdown."""
     database.create_db_and_tables()
     seed_initial_agents()
+    await status.reset_agents_on_startup()
+    if config.CHECKER_ENABLED:
+        status.start_checker()
     try:
         yield
     finally:
+        await status.stop_checker()
         process_manager.stop_all()
 
 

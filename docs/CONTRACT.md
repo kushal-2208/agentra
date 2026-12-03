@@ -73,6 +73,8 @@
 | `started_at` | `datetime` | `timestamp with time zone` | Not null | Period start (UTC) |
 | `ended_at` | `datetime \| None` | `timestamp with time zone` | Nullable | `null` while this status period is currently open |
 
+- **Partial unique index (`statushistory`):** `uq_statushistory_one_open_per_agent` (`CREATE UNIQUE INDEX uq_statushistory_one_open_per_agent ON statushistory (agent_id) WHERE ended_at IS NULL`) enforces at most **one** open history row per agent in PostgreSQL. *(Note: `SQLModel.metadata.create_all()` does not add new indexes to existing tables; run `scripts/reset_db.py` after pulling schema/index updates.)*
+
 ### Table: `alert`
 | Column | Python Type | PostgreSQL Type | Constraints / Default | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -89,27 +91,30 @@
 
 Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
 
-1. **State-change-only history and alerts:**
-   - A new `statushistory` row (closing the previous open row by setting `ended_at = now`) is created **only when an agent's status actually changes**.
-   - If the incoming status equals the agent's current status, update ONLY `cpu`, `memory`, and `last_heartbeat` (and emit `"metrics"` over WebSocket). Do NOT create a history row or an alert.
+1. **State-change-only history, row locking, and post-commit side effects:**
+   - Status transitions acquire a PostgreSQL row lock on the `agent` row (`SELECT ... FOR UPDATE`) so concurrent heartbeats or checker ticks cannot produce duplicate transitions or duplicate alerts.
+   - A status change closes the open `statushistory` row (`ended_at = now`), flushes the update so the partial unique index stays valid, inserts the new open `statushistory` row (`started_at = now`), updates `agent.status`, and (on fault) inserts the `alert` row — all inside **one database transaction**.
+   - If the incoming status equals the agent's current status, update ONLY `cpu`, `memory`, and `last_heartbeat` (and emit `"metrics"` over WebSocket after commit). Do NOT create a history row, alert, or `error_count` change.
+   - Side effects (Telegram `asyncio.to_thread` notification and `await ws.broadcast(...)`) run **only after** `session.commit()` succeeds; Telegram errors are caught and logged as warnings so heartbeats still return HTTP `200`.
 2. **Heartbeat with `status: "error"`:**
    - Target status is `"fault"`.
+   - Reason defaults to `"agent reported an error"` when `error` is omitted or blank.
    - Increment `error_count` by `1`, create an `alert` row, trigger `notifier.send_telegram_alert()`, and broadcast `"alert"` + `"status"` WebSocket events **ONLY if the status actually changed into `"fault"`**.
    - Repeated `"error"` heartbeats while the agent is already in `"fault"` update ONLY `cpu`, `memory`, and `last_heartbeat` (and broadcast `"metrics"`).
 3. **Heartbeat with `status: "ok"` (including auto-recovery):**
    - Target status is `"active"`.
-   - If the agent was `"fault"` or `"inactive"`, this transitions it to `"active"` (closes the old history row, opens an `"active"` history row, broadcasts `"status"` over WebSocket, and creates **NO alert**).
+   - If the agent was `"fault"` or `"inactive"`, this transitions it to `"active"` (closes the old history row, opens an `"active"` history row, broadcasts `"status"` over WebSocket, and creates **NO alert** and **NO `error_count` change**).
 4. **Background timeout checker:**
-   - Runs every `CHECK_INTERVAL = 5` seconds.
+   - Runs every `CHECK_INTERVAL = 5` seconds (implemented in Phase 3).
    - Applies ONLY to agents whose current status is `"active"`.
-   - If `(now_utc - last_heartbeat) > HEARTBEAT_TIMEOUT` (15 seconds), transitions the agent to `"fault"` with reason `"heartbeat lost"`.
+   - If `(now_utc - last_heartbeat) > HEARTBEAT_TIMEOUT` (15 seconds), transitions the agent to `"fault"` with reason `"heartbeat lost"` and `count_error=False`.
    - Does **NOT** increment `error_count` (`error_count` tracks agent-reported errors only).
    - Agent remains `"fault"` until an `"ok"` heartbeat arrives or the user stops/restarts it.
 5. **Stop & 10-second post-stop cooldown:**
-   - `Stop` sets status to `"inactive"`, closes the current history row, opens an `"inactive"` history row, and records an in-memory `stopped_at[agent_id]` timestamp.
-   - For `STOP_IGNORE_SECONDS = 10` seconds after Stop, `POST /heartbeat` for that agent is ignored and returns HTTP `200` with `{"status": "ignored"}` (never an error), preventing late in-flight heartbeats from flipping a stopped agent back to `"active"`.
+   - `Stop` sets status to `"inactive"` with reason `"stopped by user"` and `count_error=False` (never creates an alert or changes `error_count`), closes the current history row, opens an `"inactive"` history row, and records an in-memory `stopped_at[agent_id]` timestamp.
+   - For `STOP_IGNORE_SECONDS = 10` seconds after Stop, `POST /heartbeat` for that agent is ignored, changes nothing, and returns HTTP `200` with `{"ok": true, "status": "ignored"}` (never an error), preventing late in-flight heartbeats from flipping a stopped agent back to `"active"`.
    - After 10 seconds, heartbeats are accepted normally (allowing manual CLI testing of `agent.py`).
-   - `Start` and `Restart` MUST immediately clear `stopped_at[agent_id]` so the newly started process is never ignored.
+   - `Start` and `Restart` MUST immediately clear `stopped_at[agent_id]` via `status.clear_stopped(agent_id)` so the newly started process is never ignored.
 6. **Alert message format:**
    - Always `"<agent name> FAULT: <reason>"` (for example, `"Support Bot FAULT: heartbeat lost"` or `"Data Analyzer FAULT: Groq 429 rate limit"`).
 
@@ -132,12 +137,17 @@ Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
     "error": null
   }
   ```
-  - `status` must be `"ok"` or `"error"`.
-  - `error` is an optional string describing the failure when `status == "error"`.
+  - `name`: required non-empty, non-blank string.
+  - `status`: `"ok"` or `"error"`.
+  - `cpu`: required finite float between `0.0` and `100.0`.
+  - `memory`: required finite float between `0.0` and `100.0`.
+  - `error`: optional string (max `500` characters) describing the failure when `status == "error"`.
+  - `last_heartbeat` is always recorded using the server's UTC time (never any client-supplied timestamp).
 - **Responses:**
+  - `200` `{"status": "<current agent status>"}` when accepted (`"active"` or `"fault"`).
+  - `200` `{"ok": true, "status": "ignored"}` if within `STOP_IGNORE_SECONDS` of a Stop command (changes nothing).
   - `404` if `name` does not match an existing seeded agent (never auto-create agents).
-  - `200` `{"status": "ignored"}` if within 10s of a Stop command.
-  - `200` `{"status": "<current agent status>"}` otherwise.
+  - `422` if request validation fails (missing/blank `name`, invalid `status`, `cpu`/`memory` outside `0..100`, `error` > 500 chars).
 
 ### `GET /agents` *(Member 1)*
 - **Response `200`:** JSON array of agents ordered by `id`:
@@ -235,8 +245,11 @@ Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
 
 - **`backend/app/status.py` (`Member 1`):**
   - `async def set_status(session: Session, agent: Agent, new_status: str, reason: str | None = None, count_error: bool = False) -> bool`
-  - Handles status-change detection, `statushistory` updates, `error_count` (when `count_error=True` and transitioning into `"fault"`), `alert` creation, WebSocket broadcasts, and calling `notifier.send_telegram_alert(message)` via `asyncio.to_thread`.
-  - Also exposes `mark_stopped(agent_id: int)`, `clear_stopped(agent_id: int)`, `is_stop_ignored(agent_id: int) -> bool`, and `start_checker()` / `stop_checker()`.
+  - Handles `SELECT ... FOR UPDATE` row locking, status-change detection, closing/opening `statushistory` in one transaction, `error_count` (only when `count_error=True` and transitioning into `"fault"`), `alert` creation (only on `"fault"` transitions), transaction commit, and post-commit `ws.broadcast` + `asyncio.to_thread(notifier.send_telegram_alert, ...)` calls.
+  - Exposes `mark_stopped(agent_id: int)`, `clear_stopped(agent_id: int)`, `is_stop_ignored(agent_id: int) -> bool`, and `start_checker()` / `stop_checker()`.
+  - **When Member 2 must call these from `routers/control.py`:**
+    - On **`POST /agents/{id}/start`** and **`POST /agents/{id}/restart`**: call `status.clear_stopped(agent.id)` before launching the subprocess so early heartbeats are never ignored.
+    - On **`POST /agents/{id}/stop`**: terminate the subprocess, call `status.mark_stopped(agent.id)` so late in-flight heartbeats are ignored for 10 seconds, then call `await status.set_status(session, agent, "inactive", reason="stopped by user", count_error=False)`.
 - **`backend/app/notifier.py` (`Member 2`):**
   - `def send_telegram_alert(text: str) -> None`
   - Uses `requests.post(..., timeout=5)`. Silently does nothing if `TELEGRAM_TOKEN` (or `TELEGRAM_CHAT_ID`) is empty. Called via `asyncio.to_thread` so it never blocks the event loop.

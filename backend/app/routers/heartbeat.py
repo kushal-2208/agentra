@@ -1,14 +1,26 @@
-"""Heartbeat ingestion endpoint stub (Member 1)."""
+"""Heartbeat ingestion endpoint (Member 1)."""
 
-from typing import Optional
-from fastapi import APIRouter, Body, HTTPException
+from typing import Any
+from fastapi import APIRouter, Depends, HTTPException
+from sqlmodel import Session
 
+from app import status
+from app.database import get_session
 from app.models import HeartbeatRequest
 
 router = APIRouter(tags=["heartbeat"])
 
 
 @router.post("/heartbeat")
-def receive_heartbeat(payload: Optional[HeartbeatRequest] = Body(default=None)) -> dict:
-    """Receive agent heartbeat metrics and status (stub)."""
-    raise HTTPException(status_code=501, detail="Not implemented yet (Member 1)")
+async def receive_heartbeat(
+    payload: HeartbeatRequest,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """Ingest an agent heartbeat, update status/metrics, and emit live events."""
+    result = await status.handle_heartbeat(session, payload)
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Agent '{payload.name}' not found",
+        )
+    return result

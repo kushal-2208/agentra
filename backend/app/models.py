@@ -1,10 +1,11 @@
 """SQLModel database tables, Pydantic schemas, and UTC timestamp helpers."""
 
+import math
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from pydantic import BaseModel
-from sqlalchemy import UniqueConstraint
+from pydantic import BaseModel, Field as PydanticField, field_validator
+from sqlalchemy import Index, UniqueConstraint, text
 from sqlmodel import Field, SQLModel
 
 
@@ -44,6 +45,14 @@ class StatusHistory(SQLModel, table=True):
     """Time interval representing a contiguous status period for an agent."""
 
     __tablename__ = "statushistory"
+    __table_args__ = (
+        Index(
+            "uq_statushistory_one_open_per_agent",
+            "agent_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+    )
 
     id: Optional[int] = Field(default=None, primary_key=True)
     agent_id: int = Field(foreign_key="agent.id", index=True)
@@ -67,11 +76,28 @@ class Alert(SQLModel, table=True):
 class HeartbeatRequest(BaseModel):
     """Incoming heartbeat payload sent every 5 seconds by agents/agent.py."""
 
-    name: str
+    name: str = PydanticField(..., min_length=1)
     status: Literal["ok", "error"]
-    cpu: float
-    memory: float
-    error: Optional[str] = None
+    cpu: float = PydanticField(..., ge=0.0, le=100.0)
+    memory: float = PydanticField(..., ge=0.0, le=100.0)
+    error: Optional[str] = PydanticField(default=None, max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def name_must_not_be_blank(cls, value: str) -> str:
+        """Reject empty or whitespace-only agent names."""
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("name must not be blank")
+        return cleaned
+
+    @field_validator("cpu", "memory")
+    @classmethod
+    def metric_must_be_finite(cls, value: float) -> float:
+        """Reject NaN or infinite CPU/memory values."""
+        if not math.isfinite(value):
+            raise ValueError("metric value must be finite")
+        return value
 
 
 class AgentRead(BaseModel):

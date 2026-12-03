@@ -28,8 +28,10 @@ agentra/
 │   │   ├── process_manager.py # Subprocess Start/Stop/Restart manager (Member 2)
 │   │   └── routers/      # API routes (heartbeat, agents, alerts, control, history)
 │   ├── scripts/
-│   │   ├── check_db.py   # Verify PostgreSQL connection (--test for test DB)
-│   │   └── reset_db.py   # Safely drop, recreate, and re-seed Agentra tables
+│   │   ├── check_db.py      # Verify PostgreSQL connection (--test for test DB)
+│   │   ├── reset_db.py      # Safely drop, recreate, and re-seed Agentra tables
+│   │   ├── send_heartbeat.py # Heartbeat simulator CLI (uses requests)
+│   │   └── show_state.py    # Read-only DB viewer (agents, history, alerts)
 │   └── tests/
 │       ├── conftest.py   # Isolated PostgreSQL test DB fixture
 │       └── test_api.py   # FastAPI TestClient API & seeding tests
@@ -107,9 +109,22 @@ From `d:\Kushal\Projects\agentra\backend`:
 ```powershell
 .\venv\Scripts\python.exe scripts\reset_db.py
 ```
-This drops only the Agentra tables (`alert`, `statushistory`, `agent`), recreates them, and re-seeds the 3 default agents (after asking you to type `agentra` to confirm, or pass `--yes`). It refuses to run unless the host is `localhost` or `127.0.0.1`.
+This drops only the Agentra tables (`alert`, `statushistory`, `agent`), recreates them (including the partial unique index `uq_statushistory_one_open_per_agent`), and re-seeds the 3 default agents (after asking you to type `agentra` to confirm, or pass `--yes`). It refuses to run unless the host is `localhost` or `127.0.0.1`.
+> **After pulling Phase 2 (`feat/status-engine`):** Always run `reset_db.py` once because `SQLModel.metadata.create_all()` does not add new indexes to tables that already exist.
 
-### 4. Frontend Setup & Run
+### 4. Heartbeat Simulator & Read-Only State Viewer
+With the backend running (`.\venv\Scripts\uvicorn.exe app.main:app --port 8000`), simulate heartbeats from `d:\Kushal\Projects\agentra\backend`:
+```powershell
+.\venv\Scripts\python.exe scripts\send_heartbeat.py "Support Bot" --status ok --count 5 --interval 2
+.\venv\Scripts\python.exe scripts\send_heartbeat.py "Support Bot" --status error --message "Rate limit reached (429)" --count 3
+.\venv\Scripts\python.exe scripts\send_heartbeat.py --all --status ok --count 3
+```
+Inspect the live PostgreSQL state (read-only) at any time:
+```powershell
+.\venv\Scripts\python.exe scripts\show_state.py
+```
+
+### 5. Frontend Setup & Run
 From `d:\Kushal\Projects\agentra\frontend`:
 ```powershell
 npm.cmd install

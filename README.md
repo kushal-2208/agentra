@@ -124,7 +124,12 @@ Inspect the live PostgreSQL state (read-only) at any time:
 .\venv\Scripts\python.exe scripts\show_state.py
 ```
 
-### 5. Frontend Setup & Run
+### 5. Background Heartbeat Checker & Startup Reset
+- While the backend runs, the background checker polls every `CHECK_INTERVAL` seconds (default `5`). If an `active` agent goes silent for more than `HEARTBEAT_TIMEOUT` seconds (default `15`), it transitions to `fault` with reason `"heartbeat lost"` between **15 and 20 seconds** after its last heartbeat (creating one alert without incrementing `error_count`). Sending `"ok"` heartbeats recovers it to `active`.
+- On backend startup, any agents left in `active` or `fault` from a previous run are reset to `inactive` (`"backend restarted"`) with no alert and no `error_count` change.
+- Developers can disable the background loop by setting `CHECKER_ENABLED=false` in `.env` (it is disabled automatically during normal `pytest` runs).
+
+### 6. Frontend Setup & Run
 From `d:\Kushal\Projects\agentra\frontend`:
 ```powershell
 npm.cmd install

@@ -1,10 +1,11 @@
 """Agents listing endpoint (Member 1)."""
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import and_
 from sqlmodel import Session, select
 
 from app.database import get_session
-from app.models import Agent, AgentRead, serialize_utc
+from app.models import Agent, AgentRead, StatusHistory, serialize_utc
 
 router = APIRouter(tags=["agents"])
 
@@ -12,7 +13,17 @@ router = APIRouter(tags=["agents"])
 @router.get("/agents", response_model=list[AgentRead])
 def list_agents(session: Session = Depends(get_session)) -> list[AgentRead]:
     """Return all registered agents ordered by ID with UTC 'Z' timestamps."""
-    agents = session.exec(select(Agent).order_by(Agent.id)).all()
+    rows = session.exec(
+        select(Agent, StatusHistory.started_at)
+        .outerjoin(
+            StatusHistory,
+            and_(
+                StatusHistory.agent_id == Agent.id,
+                StatusHistory.ended_at.is_(None),
+            ),
+        )
+        .order_by(Agent.id)
+    ).all()
     return [
         AgentRead(
             id=agent.id,
@@ -23,6 +34,7 @@ def list_agents(session: Session = Depends(get_session)) -> list[AgentRead]:
             memory=agent.memory,
             error_count=agent.error_count,
             last_heartbeat=serialize_utc(agent.last_heartbeat),
+            status_since=serialize_utc(started_at),
         )
-        for agent in agents
+        for agent, started_at in rows
     ]

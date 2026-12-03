@@ -111,6 +111,7 @@ class AgentRead(BaseModel):
     memory: float
     error_count: int
     last_heartbeat: Optional[str]
+    status_since: Optional[str]
 
 
 class AlertRead(BaseModel):
@@ -122,6 +123,20 @@ class AlertRead(BaseModel):
     message: str
     created_at: str
     acknowledged: bool
+
+
+class AlertAckResponse(BaseModel):
+    """Response returned by POST /alerts/{id}/ack."""
+
+    ok: bool = True
+    alert: AlertRead
+
+
+class AlertAckAllResponse(BaseModel):
+    """Response returned by POST /alerts/ack-all."""
+
+    ok: bool = True
+    acknowledged: int
 
 
 class HistoryRowRead(BaseModel):

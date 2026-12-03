@@ -34,7 +34,9 @@ agentra/
 │   │   └── show_state.py    # Read-only DB viewer (agents, history, alerts)
 │   └── tests/
 │       ├── conftest.py   # Isolated PostgreSQL test DB fixture
-│       └── test_api.py   # FastAPI TestClient API & seeding tests
+│       ├── test_api.py   # FastAPI TestClient API & seeding tests
+│       ├── test_checker.py # Background checker & startup reset tests
+│       └── test_alerts.py  # Alerts API & final GET /agents tests
 ├── agents/
 │   └── agent.py          # Single agent script launched with agent name argument
 └── frontend/
@@ -129,7 +131,22 @@ Inspect the live PostgreSQL state (read-only) at any time:
 - On backend startup, any agents left in `active` or `fault` from a previous run are reset to `inactive` (`"backend restarted"`) with no alert and no `error_count` change.
 - Developers can disable the background loop by setting `CHECKER_ENABLED=false` in `.env` (it is disabled automatically during normal `pytest` runs).
 
-### 6. Frontend Setup & Run
+### 6. Alerts API Examples (`Invoke-RestMethod`)
+With the backend running (`.\venv\Scripts\uvicorn.exe app.main:app --port 8000`):
+```powershell
+# List all alerts (newest first), unacknowledged only, or filtered by agent_id
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/alerts" | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/alerts?acknowledged=false" | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/alerts?agent_id=1&limit=10" | ConvertTo-Json -Depth 5
+
+# Acknowledge a single alert (idempotent)
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/alerts/1/ack" | ConvertTo-Json -Depth 5
+
+# Acknowledge all unacknowledged alerts
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/alerts/ack-all" | ConvertTo-Json -Depth 5
+```
+
+### 7. Frontend Setup & Run
 From `d:\Kushal\Projects\agentra\frontend`:
 ```powershell
 npm.cmd install

@@ -49,7 +49,7 @@ def test_scaffold_health_agents_and_stub(client: TestClient, db_engine) -> None:
         assert all(row.status == "inactive" for row in history_rows)
         assert all(row.ended_at is None for row in history_rows)
 
-    assert client.get("/alerts").status_code == 501
+    assert client.post("/agents/1/start").status_code == 501
     assert client.get("/agents/1/history").status_code == 501
 
 

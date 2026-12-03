@@ -1,5 +1,6 @@
 """FastAPI application entrypoint, CORS, lifespan seeding, and router wiring."""
 
+import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,6 +9,11 @@ from app import database, process_manager
 from app.config import ALLOWED_ORIGINS
 from app.routers import agents, alerts, control, heartbeat, history
 from app.seed import seed_initial_agents
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
 
 
 @asynccontextmanager

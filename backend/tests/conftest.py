@@ -9,9 +9,14 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import SQLModel
 
-from app import database
+from app import database, status
 from app.config import get_database_url
-from app.database import AGENTRA_DROP_ORDER, AGENTRA_TABLES, create_postgres_engine, format_db_connection_error
+from app.database import (
+    AGENTRA_DROP_ORDER,
+    AGENTRA_TABLES,
+    create_postgres_engine,
+    format_db_connection_error,
+)
 from app.main import app
 
 
@@ -64,10 +69,12 @@ def db_engine(
     pg_test_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> Generator[Engine, None, None]:
     """Provide clean Agentra tables on the test database for each test function."""
+    status._stopped_at.clear()
     SQLModel.metadata.drop_all(pg_test_engine, tables=AGENTRA_DROP_ORDER)
     SQLModel.metadata.create_all(pg_test_engine, tables=AGENTRA_TABLES)
     monkeypatch.setattr(database, "engine", pg_test_engine)
     yield pg_test_engine
+    status._stopped_at.clear()
     pg_test_engine.dispose()
 
 

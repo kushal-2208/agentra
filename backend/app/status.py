@@ -1,15 +1,16 @@
-"""Status transition logic, stop cooldown tracking, and heartbeat handling (Member 1)."""
+"""Status transition logic, stop cooldown tracking, startup reset, and background checker (Member 1)."""
 
 import asyncio
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
-from app import config, notifier, ws
+from app import config, database, notifier, ws
 from app.models import Agent, Alert, HeartbeatRequest, StatusHistory, serialize_utc, utc_now
 
 logger = logging.getLogger("agentra.status")
@@ -18,6 +19,14 @@ VALID_STATUSES = {"active", "fault", "inactive"}
 
 _stop_lock = threading.Lock()
 _stopped_at: dict[int, float] = {}
+_checker_task: Optional[asyncio.Task] = None
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    """Return a timezone-aware UTC datetime."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def mark_stopped(agent_id: int) -> None:
@@ -71,7 +80,7 @@ async def set_status(
             .execution_options(populate_existing=True)
         ).one()
 
-    now = _now or utc_now()
+    now = _ensure_utc(_now) if _now is not None else utc_now()
     old_status = agent.status
     changed = old_status != new_status
     created_alert: Optional[Alert] = None
@@ -218,16 +227,165 @@ async def handle_heartbeat(
     return {"status": agent.status}
 
 
+def _is_agent_stale(session: Session, agent: Agent, now: datetime) -> bool:
+    """Return True if an active agent's last sign of life is older than HEARTBEAT_TIMEOUT."""
+    if agent.status != "active":
+        return False
+
+    last_seen = agent.last_heartbeat
+    if last_seen is None:
+        open_history = session.exec(
+            select(StatusHistory).where(
+                StatusHistory.agent_id == agent.id,
+                StatusHistory.ended_at.is_(None),
+            )
+        ).first()
+        if open_history is None:
+            return False
+        last_seen = open_history.started_at
+
+    age_seconds = (_ensure_utc(now) - _ensure_utc(last_seen)).total_seconds()
+    return age_seconds > config.HEARTBEAT_TIMEOUT
+
+
+async def mark_if_stale(agent_id: int, now: Optional[datetime] = None) -> bool:
+    """Lock an agent row, verify it is still active and stale, and mark it fault if so."""
+    check_now = _ensure_utc(now) if now is not None else utc_now()
+    with Session(database.engine) as session:
+        agent = session.exec(
+            select(Agent).where(Agent.id == agent_id).with_for_update()
+        ).first()
+        if agent is None or agent.status != "active":
+            session.rollback()
+            return False
+
+        if not _is_agent_stale(session, agent, check_now):
+            session.rollback()
+            return False
+
+        return await set_status(
+            session,
+            agent,
+            "fault",
+            reason="heartbeat lost",
+            count_error=False,
+            _already_locked=True,
+            _now=check_now,
+        )
+
+
+async def check_once(now: Optional[datetime] = None) -> list[str]:
+    """Run one stale-heartbeat check across active agents and return changed agent names."""
+    check_now = _ensure_utc(now) if now is not None else utc_now()
+    with Session(database.engine) as session:
+        active_agents = session.exec(
+            select(Agent).where(Agent.status == "active").order_by(Agent.id)
+        ).all()
+        candidates = [
+            (agent.id, agent.name)
+            for agent in active_agents
+            if agent.id is not None and _is_agent_stale(session, agent, check_now)
+        ]
+
+    changed_agents: list[str] = []
+    for agent_id, agent_name in candidates:
+        try:
+            if await mark_if_stale(agent_id, now=check_now):
+                changed_agents.append(agent_name)
+        except Exception as exc:
+            logger.warning(
+                "Heartbeat check failed for agent '%s' (id=%s): %s",
+                agent_name,
+                agent_id,
+                exc,
+            )
+    return changed_agents
+
+
+async def reset_agents_on_startup() -> int:
+    """Reset any non-inactive agents to inactive on backend startup without creating alerts."""
+    with _stop_lock:
+        _stopped_at.clear()
+
+    with Session(database.engine) as session:
+        target_ids = [
+            agent_id
+            for agent_id in session.exec(
+                select(Agent.id).where(Agent.status != "inactive").order_by(Agent.id)
+            ).all()
+            if agent_id is not None
+        ]
+
+    reset_count = 0
+    for agent_id in target_ids:
+        with Session(database.engine) as session:
+            agent = session.exec(
+                select(Agent).where(Agent.id == agent_id).with_for_update()
+            ).first()
+            if agent is not None and agent.status != "inactive":
+                changed = await set_status(
+                    session,
+                    agent,
+                    "inactive",
+                    reason="backend restarted",
+                    count_error=False,
+                    _already_locked=True,
+                )
+                if changed:
+                    reset_count += 1
+    return reset_count
+
+
 async def checker_loop() -> None:
-    """Periodically check active agents every 5 seconds and mark timed-out agents as fault."""
-    raise NotImplementedError("Background timeout checker is implemented in Phase 3.")
+    """Periodically check active agents every CHECK_INTERVAL seconds."""
+    logger.info(
+        "Heartbeat checker started (interval=%ss, timeout=%ss)",
+        config.CHECK_INTERVAL,
+        config.HEARTBEAT_TIMEOUT,
+    )
+    try:
+        while True:
+            try:
+                await check_once()
+            except asyncio.CancelledError:
+                raise
+            except (SQLAlchemyError, OSError) as exc:
+                logger.warning(
+                    "Heartbeat checker tick failed: %s",
+                    database.format_db_connection_error(
+                        database.engine.url.render_as_string(hide_password=True),
+                        exc,
+                    ),
+                )
+            except Exception as exc:
+                logger.warning("Heartbeat checker tick failed: %s", exc)
+            await asyncio.sleep(config.CHECK_INTERVAL)
+    except asyncio.CancelledError:
+        logger.info("Heartbeat checker stopped")
+        raise
 
 
-def start_checker() -> None:
+def start_checker() -> asyncio.Task:
     """Start the background asyncio task that monitors heartbeat timeouts."""
-    raise NotImplementedError("Background timeout checker is implemented in Phase 3.")
+    global _checker_task
+    if _checker_task is not None and not _checker_task.done():
+        return _checker_task
+    _checker_task = asyncio.create_task(
+        checker_loop(), name="agentra-heartbeat-checker"
+    )
+    return _checker_task
 
 
 async def stop_checker() -> None:
     """Cancel and await the background timeout checker task during shutdown."""
-    raise NotImplementedError("Background timeout checker is implemented in Phase 3.")
+    global _checker_task
+    task = _checker_task
+    _checker_task = None
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass

@@ -40,7 +40,13 @@ DATABASE_URL = get_database_url(use_test=False)
 AGENT_SCRIPT_PATH = ROOT_DIR / "agents" / "agent.py"
 
 HEARTBEAT_TIMEOUT = int(os.getenv("HEARTBEAT_TIMEOUT", "15"))
-CHECK_INTERVAL = 5
+CHECK_INTERVAL = int(os.getenv("CHECK_INTERVAL", "5"))
+CHECKER_ENABLED = os.getenv("CHECKER_ENABLED", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 STOP_IGNORE_SECONDS = 10
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")

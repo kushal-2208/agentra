@@ -9,7 +9,7 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import SQLModel
 
-from app import database, status
+from app import config, database, status
 from app.config import get_database_url
 from app.database import (
     AGENTRA_DROP_ORDER,
@@ -70,11 +70,14 @@ def db_engine(
 ) -> Generator[Engine, None, None]:
     """Provide clean Agentra tables on the test database for each test function."""
     status._stopped_at.clear()
+    status._checker_task = None
+    monkeypatch.setattr(config, "CHECKER_ENABLED", False)
     SQLModel.metadata.drop_all(pg_test_engine, tables=AGENTRA_DROP_ORDER)
     SQLModel.metadata.create_all(pg_test_engine, tables=AGENTRA_TABLES)
     monkeypatch.setattr(database, "engine", pg_test_engine)
     yield pg_test_engine
     status._stopped_at.clear()
+    status._checker_task = None
     pg_test_engine.dispose()
 
 

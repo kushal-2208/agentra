@@ -40,6 +40,8 @@
 | `LLM_MODEL` | `openai/gpt-oss-20b` | Model name used by the hosted LLM client. |
 | `TASK_EVERY` | `120` | Seconds between scheduled LLM calls when healthy. |
 | `HEARTBEAT_TIMEOUT` | `15` | Seconds without a heartbeat before an `active` agent is marked `fault`. |
+| `CHECK_INTERVAL` | `5` | Seconds between background timeout checker ticks. |
+| `CHECKER_ENABLED` | `true` | Enables (`true`) or disables (`false`) the background checker loop on app startup (disabled in normal tests). |
 | `TELEGRAM_TOKEN` | `""` | Telegram Bot token for fault alerts. Empty disables Telegram silently. |
 | `TELEGRAM_CHAT_ID` | `""` | Target Telegram chat ID for fault alerts. |
 
@@ -105,10 +107,12 @@ Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
    - Target status is `"active"`.
    - If the agent was `"fault"` or `"inactive"`, this transitions it to `"active"` (closes the old history row, opens an `"active"` history row, broadcasts `"status"` over WebSocket, and creates **NO alert** and **NO `error_count` change**).
 4. **Background timeout checker:**
-   - Runs every `CHECK_INTERVAL = 5` seconds (implemented in Phase 3).
-   - Applies ONLY to agents whose current status is `"active"`.
-   - If `(now_utc - last_heartbeat) > HEARTBEAT_TIMEOUT` (15 seconds), transitions the agent to `"fault"` with reason `"heartbeat lost"` and `count_error=False`.
-   - Does **NOT** increment `error_count` (`error_count` tracks agent-reported errors only).
+   - Runs every `CHECK_INTERVAL = 5` seconds as an asyncio lifespan task when `CHECKER_ENABLED` is `true` (cancelled cleanly on shutdown).
+   - Applies ONLY to agents whose current status is `"active"` (an `"inactive"` or `"fault"` agent is never touched by the checker).
+   - An agent is stale when `(now_utc - last_sign_of_life) > HEARTBEAT_TIMEOUT` (strictly older than `15` seconds, not equal to). If `last_heartbeat` is `null`, the checker uses the `started_at` timestamp of the agent's open `statushistory` row as its last sign of life.
+   - Race safety: `mark_if_stale(agent_id, now)` acquires `SELECT ... FOR UPDATE`, re-checks under the lock that the agent is still `"active"` and still stale, and transitions it to `"fault"` via `set_status(..., "fault", reason="heartbeat lost", count_error=False)`.
+   - Creates an `"<agent name> FAULT: heartbeat lost"` alert, triggers Telegram via `asyncio.to_thread`, and emits `"status"` + `"alert"` WebSocket events, while **NOT** incrementing `error_count` (`error_count` tracks reported errors only).
+   - Each tick uses short-lived sessions and processes each stale agent in its own transaction, catching per-agent and per-tick failures with `WARNING` logs so the loop never dies.
    - Agent remains `"fault"` until an `"ok"` heartbeat arrives or the user stops/restarts it.
 5. **Stop & 10-second post-stop cooldown:**
    - `Stop` sets status to `"inactive"` with reason `"stopped by user"` and `count_error=False` (never creates an alert or changes `error_count`), closes the current history row, opens an `"inactive"` history row, and records an in-memory `stopped_at[agent_id]` timestamp.
@@ -117,6 +121,10 @@ Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
    - `Start` and `Restart` MUST immediately clear `stopped_at[agent_id]` via `status.clear_stopped(agent_id)` so the newly started process is never ignored.
 6. **Alert message format:**
    - Always `"<agent name> FAULT: <reason>"` (for example, `"Support Bot FAULT: heartbeat lost"` or `"Data Analyzer FAULT: Groq 429 rate limit"`).
+7. **Startup reset (`reset_agents_on_startup`):**
+   - On backend startup (before the checker task starts), every agent whose status is not `"inactive"` (`"active"` or `"fault"`) is reset to `"inactive"` with reason `"backend restarted"`, closing its open `statushistory` row and opening a new `"inactive"` row in one transaction per agent.
+   - Creates **NO alert**, **NO Telegram notification**, and **NO `error_count` change**; already-`"inactive"` agents get no extra history rows.
+   - Reason: after a backend restart or crash, previously started child processes are no longer tracked, and without this reset the checker would emit false faults; any agent still running in a separate terminal returns to `"active"` on its next heartbeat.
 
 ---
 
@@ -246,10 +254,11 @@ Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
 - **`backend/app/status.py` (`Member 1`):**
   - `async def set_status(session: Session, agent: Agent, new_status: str, reason: str | None = None, count_error: bool = False) -> bool`
   - Handles `SELECT ... FOR UPDATE` row locking, status-change detection, closing/opening `statushistory` in one transaction, `error_count` (only when `count_error=True` and transitioning into `"fault"`), `alert` creation (only on `"fault"` transitions), transaction commit, and post-commit `ws.broadcast` + `asyncio.to_thread(notifier.send_telegram_alert, ...)` calls.
-  - Exposes `mark_stopped(agent_id: int)`, `clear_stopped(agent_id: int)`, `is_stop_ignored(agent_id: int) -> bool`, and `start_checker()` / `stop_checker()`.
+  - Exposes `mark_stopped(agent_id: int)`, `clear_stopped(agent_id: int)`, `is_stop_ignored(agent_id: int) -> bool`, `mark_if_stale(agent_id: int, now: datetime | None = None) -> bool`, `check_once(now: datetime | None = None) -> list[str]`, `reset_agents_on_startup() -> int`, `checker_loop()`, `start_checker()`, and `stop_checker()`.
   - **When Member 2 must call these from `routers/control.py`:**
     - On **`POST /agents/{id}/start`** and **`POST /agents/{id}/restart`**: call `status.clear_stopped(agent.id)` before launching the subprocess so early heartbeats are never ignored.
     - On **`POST /agents/{id}/stop`**: terminate the subprocess, call `status.mark_stopped(agent.id)` so late in-flight heartbeats are ignored for 10 seconds, then call `await status.set_status(session, agent, "inactive", reason="stopped by user", count_error=False)`.
+  - **Member 2 note on heartbeat-lost detection:** Heartbeat-lost faults apply **only once an agent has become `"active"`** (by sending an `"ok"` heartbeat). An `"inactive"` agent that was never started or failed before its first `"ok"` heartbeat is not marked `"fault"` by the timeout checker.
 - **`backend/app/notifier.py` (`Member 2`):**
   - `def send_telegram_alert(text: str) -> None`
   - Uses `requests.post(..., timeout=5)`. Silently does nothing if `TELEGRAM_TOKEN` (or `TELEGRAM_CHAT_ID`) is empty. Called via `asyncio.to_thread` so it never blocks the event loop.

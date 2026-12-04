@@ -18,8 +18,9 @@ agentra/
 │   ├── requirements.txt  # Pinned Python dependencies
 │   ├── app/
 │   │   ├── main.py       # FastAPI app, CORS, lifespan, router registration
-│   │   ├── config.py     # Root .env loader and constants
-│   │   ├── database.py   # PostgreSQL engine and short-lived session helper
+│   │   ├── config.py     # Root .env loader, pool constants, and startup validation
+│   │   ├── database.py   # PostgreSQL engine (tuned pool) and short-lived session helper
+│   │   ├── logging_config.py # Redacting logger setup for root and Uvicorn handlers
 │   │   ├── models.py     # SQLModel tables and UTC "Z" timestamp serializer
 │   │   ├── seed.py       # Reusable idempotent default agent seeding
 │   │   ├── status.py     # Status transitions and 5s background checker
@@ -28,17 +29,20 @@ agentra/
 │   │   ├── process_manager.py # Subprocess Start/Stop/Restart manager (Member 2)
 │   │   └── routers/      # API routes (heartbeat, agents, alerts, control, history)
 │   ├── scripts/
-│   │   ├── check_db.py      # Verify PostgreSQL connection (--test for test DB)
-│   │   ├── reset_db.py      # Safely drop, recreate, and re-seed Agentra tables
-│   │   ├── send_heartbeat.py # Heartbeat simulator CLI (uses requests)
-│   │   ├── show_state.py    # Read-only DB viewer (agents, history, alerts)
-│   │   └── ws_listen.py     # Live WebSocket event listener (uses websockets)
+│   │   ├── check_db.py         # Verify PostgreSQL connection (--test for test DB)
+│   │   ├── check_invariants.py # Read-only verification of DB relational invariants
+│   │   ├── reset_db.py         # Safely drop, recreate, and re-seed Agentra tables
+│   │   ├── send_heartbeat.py   # Heartbeat simulator CLI (uses requests)
+│   │   ├── show_state.py       # Read-only DB viewer (agents, history, alerts)
+│   │   ├── soak_test.py        # Concurrent heartbeat + boundary-race load tester
+│   │   └── ws_listen.py        # Live WebSocket event listener (uses websockets)
 │   └── tests/
-│       ├── conftest.py   # Isolated PostgreSQL test DB fixture
-│       ├── test_api.py   # FastAPI TestClient API & seeding tests
-│       ├── test_checker.py # Background checker & startup reset tests
-│       ├── test_alerts.py  # Alerts API & final GET /agents tests
-│       └── test_ws.py      # WebSocket protocol, ConnectionManager & shutdown tests
+│       ├── conftest.py       # Isolated PostgreSQL test DB fixture
+│       ├── test_api.py       # FastAPI TestClient API & seeding tests
+│       ├── test_checker.py   # Background checker & startup reset tests
+│       ├── test_alerts.py    # Alerts API & final GET /agents tests
+│       ├── test_ws.py        # WebSocket protocol, ConnectionManager & shutdown tests
+│       └── test_hardening.py # Logging redaction, 500/503, readiness, pool, OpenAPI & invariants
 ├── agents/
 │   └── agent.py          # Single agent script launched with agent name argument
 └── frontend/
@@ -101,10 +105,11 @@ Start the backend server:
 ```
 > **Important Windows `--reload` Note:** Always run `uvicorn` **without** `--reload` when testing Start/Stop/Restart of agent subprocesses. On Windows, `--reload` spawns a parent reloader process and can leave agent subprocesses running if reloaded or interrupted.
 
-### 2. Run Tests (uses `agentra_test` only)
+### 2. Run Tests, Coverage & Lint (uses `agentra_test` only)
 From `d:\Kushal\Projects\agentra\backend`:
 ```powershell
-.\venv\Scripts\pytest.exe -v
+.\venv\Scripts\pytest.exe --cov=app --cov-report=term-missing -v
+.\venv\Scripts\ruff.exe check .
 ```
 (`conftest.py` aborts automatically unless `TEST_DATABASE_URL` ends in `_test` and differs from `DATABASE_URL`.)
 
@@ -162,7 +167,35 @@ ws.onmessage = (e) => console.log("WS:", JSON.parse(e.data));
 ws.onopen = () => ws.send("ping");
 ```
 
-### 8. Frontend Setup & Run
+### 8. Logging, Readiness, Invariants & Soak Test
+- **Logging (`LOG_LEVEL`):** Configured at startup via `app/logging_config.py` (default `INFO`). `RedactingFormatter` scrubs URL passwords, Telegram `/bot<token>` paths, Bearer tokens, and `api_key`/`apikey`/`token`/`password`/`secret` values across all logs and exception tracebacks.
+- **Health & Readiness:**
+  ```powershell
+  Invoke-RestMethod -Uri "http://127.0.0.1:8000/health"
+  Invoke-RestMethod -Uri "http://127.0.0.1:8000/health/ready"
+  ```
+- **Data-Invariant Checker (`scripts\check_invariants.py`):** Verifies read-only that open history rows, status alignment, contiguous intervals, alert counts, `error_count` bounds, and alert foreign keys are all consistent (exit `0` on `OK`, `1` on `FAIL`):
+  ```powershell
+  .\venv\Scripts\python.exe scripts\check_invariants.py
+  ```
+- **Soak Test (`scripts\soak_test.py`):** Drives concurrent worker heartbeats (85% `ok`, 15% `error`) plus a 13–17s boundary agent against the 15s checker timeout, prints status/latency percentiles, and runs `check_invariants.py` automatically:
+  ```powershell
+  .\venv\Scripts\python.exe scripts\soak_test.py --seconds 60 --workers 6 --rate 15
+  .\venv\Scripts\python.exe scripts\reset_db.py --yes
+  ```
+
+### 9. Troubleshooting (Windows)
+| Issue | Cause | Fix |
+| :--- | :--- | :--- |
+| PostgreSQL connection failed | Windows PostgreSQL service is stopped | Open **Services** (`services.msc`) -> start `postgresql-x64-<version>` (or run `net start postgresql-x64-16` as Admin). |
+| Authentication failed / invalid URL | Wrong password or unencoded special characters in `.env` | Re-check password in `.env` and URL-encode special chars (`@`=`%40`, `:`=`%3A`, `/`=`%2F`, `#`=`%23`, `?`=`%3F`, `%`=`%25`). |
+| Port `8000` already in use | Previous `uvicorn` process still running | Find and stop the old process (`Get-Process -Name uvicorn,python`) or free port `8000` before starting again. |
+| `uvicorn` / `pytest` command not found | Running without the backend virtual environment | Run commands from `d:\Kushal\Projects\agentra\backend` using `.\venv\Scripts\python.exe`, `.\venv\Scripts\uvicorn.exe`, or `.\venv\Scripts\pytest.exe`. |
+| `ModuleNotFoundError` | Package missing or wrong Python interpreter used | Reinstall dependencies into the venv (`.\venv\Scripts\python.exe -m pip install -r requirements.txt`) and avoid global `python`. |
+| `pytest` aborts immediately (`_test` guard) | `TEST_DATABASE_URL` does not end with `_test` or equals `DATABASE_URL` | Update `TEST_DATABASE_URL` in root `.env` to point to `agentra_test` (never `agentra`). |
+| Stale soak data or schema/index changes | Test alerts/history left in `agentra` | Reset cleanly with `.\venv\Scripts\python.exe scripts\reset_db.py --yes` from `backend\`. |
+
+### 10. Frontend Setup & Run
 From `d:\Kushal\Projects\agentra\frontend`:
 ```powershell
 npm.cmd install

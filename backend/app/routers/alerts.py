@@ -13,6 +13,7 @@ from app.models import (
     AlertAckAllResponse,
     AlertAckResponse,
     AlertRead,
+    ErrorResponse,
     serialize_utc,
 )
 
@@ -31,7 +32,17 @@ def _to_alert_read(alert: Alert, agent_name: str) -> AlertRead:
     )
 
 
-@router.get("/alerts", response_model=list[AlertRead])
+@router.get(
+    "/alerts",
+    response_model=list[AlertRead],
+    summary="List fault alerts",
+    description="Return fault alerts newest first with optional acknowledgement, agent, and limit filters.",
+    responses={
+        200: {"description": "Filtered list of fault alerts."},
+        422: {"description": "Invalid query parameter.", "model": ErrorResponse},
+        503: {"description": "Database unavailable.", "model": ErrorResponse},
+    },
+)
 def list_alerts(
     acknowledged: Optional[bool] = Query(default=None),
     agent_id: Optional[int] = Query(default=None),
@@ -50,7 +61,16 @@ def list_alerts(
     return [_to_alert_read(alert, agent_name) for alert, agent_name in rows]
 
 
-@router.post("/alerts/ack-all", response_model=AlertAckAllResponse)
+@router.post(
+    "/alerts/ack-all",
+    response_model=AlertAckAllResponse,
+    summary="Acknowledge all alerts",
+    description="Acknowledge every unacknowledged fault alert in a single database update.",
+    responses={
+        200: {"description": "Count of newly acknowledged alerts."},
+        503: {"description": "Database unavailable.", "model": ErrorResponse},
+    },
+)
 def acknowledge_all_alerts(
     session: Session = Depends(get_session),
 ) -> AlertAckAllResponse:
@@ -64,7 +84,18 @@ def acknowledge_all_alerts(
     return AlertAckAllResponse(ok=True, acknowledged=result.rowcount or 0)
 
 
-@router.post("/alerts/{id}/ack", response_model=AlertAckResponse)
+@router.post(
+    "/alerts/{id}/ack",
+    response_model=AlertAckResponse,
+    summary="Acknowledge single alert",
+    description="Idempotently mark an alert as acknowledged without changing agent status or history.",
+    responses={
+        200: {"description": "Alert acknowledged (or already acknowledged)."},
+        404: {"description": "Alert ID not found.", "model": ErrorResponse},
+        422: {"description": "Invalid alert ID.", "model": ErrorResponse},
+        503: {"description": "Database unavailable.", "model": ErrorResponse},
+    },
+)
 def acknowledge_alert(
     id: int,
     session: Session = Depends(get_session),

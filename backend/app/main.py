@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from sqlalchemy.exc import (
@@ -18,6 +19,7 @@ from sqlalchemy.exc import (
 from app import config, database, process_manager, status, ws
 from app.config import ALLOWED_ORIGINS
 from app.logging_config import setup_logging
+from app.models import ErrorResponse, HealthResponse, ReadinessResponse
 from app.routers import agents, alerts, control, heartbeat, history
 from app.seed import seed_initial_agents
 
@@ -72,7 +74,131 @@ async def lifespan(app: FastAPI):
         process_manager.stop_all()
 
 
-app = AgentraAPI(title="Agentra API", version="0.1.0", lifespan=lifespan)
+_API_DESCRIPTION = (
+    "Backend API for monitoring AI agents, collecting heartbeats, tracking status "
+    "history, and managing fault alerts.\n\n"
+    "### WebSocket Live Stream (`/ws`)\n"
+    "OpenAPI cannot display WebSocket routes interactively. Connect to "
+    "`ws://127.0.0.1:8000/ws` from an allowed origin (`http://localhost:5173` or "
+    "`http://127.0.0.1:5173`) to receive real-time `status`, `alert`, and `metrics` "
+    "JSON events (send `\"ping\"` for `{\"type\": \"pong\"}`). See `docs/CONTRACT.md` "
+    "Section 6 for the full WebSocket protocol."
+)
+
+_OPENAPI_TAGS = [
+    {"name": "health", "description": "Liveness and PostgreSQL readiness checks."},
+    {"name": "agents", "description": "Agent state queries and heartbeat ingestion."},
+    {"name": "alerts", "description": "Fault alert querying and acknowledgement."},
+    {
+        "name": "control",
+        "description": "Agent subprocess Start/Stop/Restart controls (Implemented by Member 2).",
+    },
+    {
+        "name": "history",
+        "description": "Per-agent status history and uptime metrics (Implemented by Member 2).",
+    },
+]
+
+app = AgentraAPI(
+    title="Agentra API",
+    version="0.1.0",
+    description=_API_DESCRIPTION,
+    openapi_tags=_OPENAPI_TAGS,
+    lifespan=lifespan,
+)
+
+_STUB_OPERATION_DOCS: dict[tuple[str, str], tuple[str, str]] = {
+    (
+        "/agents/{id}/start",
+        "post",
+    ): (
+        "Start agent subprocess",
+        "Start the agent subprocess for `{id}` and return updated status. Implemented by Member 2.",
+    ),
+    (
+        "/agents/{id}/stop",
+        "post",
+    ): (
+        "Stop agent subprocess",
+        "Stop the running agent subprocess for `{id}`. Implemented by Member 2.",
+    ),
+    (
+        "/agents/{id}/restart",
+        "post",
+    ): (
+        "Restart agent subprocess",
+        "Restart the agent subprocess for `{id}`. Implemented by Member 2.",
+    ),
+    (
+        "/agents/{id}/history",
+        "get",
+    ): (
+        "Get agent status history",
+        "Return status history rows, seconds per status, and uptime %. Implemented by Member 2.",
+    ),
+}
+
+
+def _custom_openapi() -> dict[str, Any]:
+    """Attach Member 2 stub documentation and common error responses to OpenAPI schema."""
+    if app.openapi_schema is not None:
+        return app.openapi_schema
+
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        tags=_OPENAPI_TAGS,
+        routes=app.routes,
+    )
+    paths = schema.get("paths", {})
+    for (path, method), (summary, desc) in _STUB_OPERATION_DOCS.items():
+        op = paths.get(path, {}).get(method)
+        if not isinstance(op, dict):
+            continue
+        op["summary"] = summary
+        op["description"] = desc
+        responses = op.setdefault("responses", {})
+        responses.setdefault("200", {"description": "Operation completed successfully."})
+        responses.setdefault(
+            "404",
+            {
+                "description": "Agent not found.",
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/ErrorResponse"}
+                    }
+                },
+            },
+        )
+        responses.setdefault(
+            "501",
+            {
+                "description": "Stub endpoint not implemented yet (Implemented by Member 2).",
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/ErrorResponse"}
+                    }
+                },
+            },
+        )
+        responses.setdefault(
+            "503",
+            {
+                "description": "Database unavailable.",
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": "#/components/schemas/ErrorResponse"}
+                    }
+                },
+            },
+        )
+
+    app.openapi_schema = schema
+    return app.openapi_schema
+
+
+app.openapi = _custom_openapi  # type: ignore[method-assign]
 
 app.add_middleware(
     CORSMiddleware,
@@ -145,13 +271,35 @@ def _check_database_ready() -> None:
         conn.execute(text("SELECT 1"))
 
 
-@app.get("/health", tags=["health"])
+@app.get(
+    "/health",
+    tags=["health"],
+    response_model=HealthResponse,
+    summary="Liveness check",
+    description="Return static service liveness status without hitting the database.",
+    responses={
+        200: {"description": "Backend process is alive."},
+    },
+)
 def health_check() -> dict[str, str]:
     """Basic health check endpoint for frontend and smoke testing."""
     return {"status": "ok", "service": "agentra"}
 
 
-@app.get("/health/ready", tags=["health"])
+@app.get(
+    "/health/ready",
+    tags=["health"],
+    response_model=ReadinessResponse,
+    summary="Readiness check",
+    description="Execute SELECT 1 against PostgreSQL with a short timeout and return readiness.",
+    responses={
+        200: {"description": "Backend and PostgreSQL are ready."},
+        503: {
+            "description": "Database is unreachable or timed out.",
+            "model": ReadinessResponse,
+        },
+    },
+)
 async def readiness_check() -> Response:
     """Verify PostgreSQL connectivity and report service readiness."""
     try:

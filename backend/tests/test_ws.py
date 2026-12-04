@@ -394,7 +394,7 @@ def test_shutdown_closes_open_websocket_with_1001(
 ) -> None:
     """App lifespan shutdown closes active /ws clients with code 1001 and stops checker cleanly."""
     monkeypatch.setattr(config, "CHECKER_ENABLED", True)
-    monkeypatch.setattr(config, "CHECK_INTERVAL", 60)
+    monkeypatch.setattr(config, "CHECK_INTERVAL", 5)
 
     async def _scenario() -> None:
         recv_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()

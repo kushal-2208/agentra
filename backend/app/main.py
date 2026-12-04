@@ -7,19 +7,18 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import config, database, process_manager, status, ws
 from app.config import ALLOWED_ORIGINS
+from app.logging_config import setup_logging
 from app.routers import agents, alerts, control, heartbeat, history
 from app.seed import seed_initial_agents
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
+setup_logging()
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize DB, reset stale statuses, start checker, and clean up on shutdown."""
+    setup_logging()
     database.create_db_and_tables()
     seed_initial_agents()
     await status.reset_agents_on_startup()

@@ -3,7 +3,7 @@
 import logging
 import os
 import re
-from typing import Iterable
+from collections.abc import Iterable
 
 _DEFAULT_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 

@@ -16,7 +16,7 @@ from app.main import app, lifespan, websocket_endpoint
 from app.models import Agent, utc_now
 from app.seed import seed_initial_agents
 from app.ws import ConnectionManager
-from starlette.websockets import WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocket
 
 
 class _FakeSocket:

@@ -42,6 +42,7 @@
 | `HEARTBEAT_TIMEOUT` | `15` | Seconds without a heartbeat before an `active` agent is marked `fault`. |
 | `CHECK_INTERVAL` | `5` | Seconds between background timeout checker ticks. |
 | `CHECKER_ENABLED` | `true` | Enables (`true`) or disables (`false`) the background checker loop on app startup (disabled in normal tests). |
+| `WS_SEND_TIMEOUT` | `2.0` | Seconds allowed per WebSocket send before disconnecting a slow or stalled client. |
 | `TELEGRAM_TOKEN` | `""` | Telegram Bot token for fault alerts. Empty disables Telegram silently. |
 | `TELEGRAM_CHAT_ID` | `""` | Target Telegram chat ID for fault alerts. |
 
@@ -267,21 +268,31 @@ Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
 ## 6. WebSocket Protocol (`/ws`)
 **Owner: Member 1**
 
-- Endpoint: `ws://127.0.0.1:8000/ws`
-- Every message sent by the backend is JSON containing `type`, `agent_id`, and `agent` (the exact agent name):
-  1. **Status change:**
+- **Endpoint:** `ws://127.0.0.1:8000/ws`
+- **Origin Validation:** If the WebSocket handshake includes an `Origin` header, it must match `ALLOWED_ORIGINS` (`http://localhost:5173` or `http://127.0.0.1:5173`). Disallowed origins are rejected immediately with close code `1008` (Policy Violation) without registering the client. Handshakes without an `Origin` header (such as local CLI dev listeners) are permitted.
+- **Client Frames & Keepalive:**
+  - Sending the plain text frame `"ping"` receives `{"type": "pong"}`.
+  - Any other text or binary frames sent by clients are ignored silently without closing the connection.
+- **Server-Emitted Event Shapes:** Every pushed event is JSON containing `type`, `agent_id`, and `agent` (the exact agent name):
+  1. **Status change (`status`):**
      ```json
-     {"type": "status", "agent_id": 1, "agent": "Support Bot", "old_status": "active", "status": "fault"}
+     {"type": "status", "agent_id": 1, "agent": "Support Bot", "old_status": "active", "status": "fault", "status_since": "2026-12-02T10:15:30Z"}
      ```
-  2. **Metrics update:**
+  2. **Fault alert (`alert`):**
+     ```json
+     {"type": "alert", "id": 1, "agent_id": 1, "agent": "Support Bot", "message": "Support Bot FAULT: heartbeat lost", "created_at": "2026-12-02T10:15:30Z", "acknowledged": false}
+     ```
+  3. **Metrics update (`metrics`):**
      ```json
      {"type": "metrics", "agent_id": 1, "agent": "Support Bot", "cpu": 14.2, "memory": 42.1, "error_count": 0, "last_heartbeat": "2026-12-02T10:15:30Z"}
      ```
-  3. **Fault alert:**
-     ```json
-     {"type": "alert", "id": 1, "agent_id": 1, "agent": "Support Bot", "message": "Support Bot FAULT: heartbeat lost", "created_at": "2026-12-02T10:15:30Z"}
-     ```
-- **Frontend Reconnect Rule:** Whenever `/ws` connects or reconnects, the frontend MUST re-fetch `GET /agents` and `GET /alerts` so UI state never stays stale after a backend restart.
+- **Event Ordering & Silence Rules:**
+  - **Accepted heartbeat (`POST /heartbeat`):** emits `status` (only if status changed) -> `alert` (only if a `"fault"` transition created an alert row) -> `metrics` (always).
+  - **Background checker fault (`heartbeat lost`):** emits `status` -> `alert` (no `metrics` event).
+  - **Rejected or ignored inputs:** `404` unknown agent, `422` invalid payload, post-stop 10-second ignore window hits, and backend startup stale-status resets emit **zero** WebSocket events.
+  - **No Replay Buffer:** Missed events during a disconnect are not replayed on reconnect.
+- **Slow/Broken Clients & Shutdown:** Each client write uses an independent per-connection lock and times out after `WS_SEND_TIMEOUT` seconds (default `2.0`), disconnecting unresponsive sockets without affecting other clients. On backend shutdown, the server closes every active WebSocket connection cleanly with code `1001` (Going Away) before stopping the background checker.
+- **Frontend Reconnect Rule:** Whenever `/ws` closes unexpectedly, reconnect using exponential backoff (`1s`, `2s`, `4s`, capped at `10s`, resetting once connected). Whenever `/ws` connects or reconnects, the frontend MUST re-fetch `GET /agents` and `GET /alerts` so UI state never stays stale after a backend restart or missed events.
 
 ---
 

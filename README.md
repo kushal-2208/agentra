@@ -31,12 +31,14 @@ agentra/
 │   │   ├── check_db.py      # Verify PostgreSQL connection (--test for test DB)
 │   │   ├── reset_db.py      # Safely drop, recreate, and re-seed Agentra tables
 │   │   ├── send_heartbeat.py # Heartbeat simulator CLI (uses requests)
-│   │   └── show_state.py    # Read-only DB viewer (agents, history, alerts)
+│   │   ├── show_state.py    # Read-only DB viewer (agents, history, alerts)
+│   │   └── ws_listen.py     # Live WebSocket event listener (uses websockets)
 │   └── tests/
 │       ├── conftest.py   # Isolated PostgreSQL test DB fixture
 │       ├── test_api.py   # FastAPI TestClient API & seeding tests
 │       ├── test_checker.py # Background checker & startup reset tests
-│       └── test_alerts.py  # Alerts API & final GET /agents tests
+│       ├── test_alerts.py  # Alerts API & final GET /agents tests
+│       └── test_ws.py      # WebSocket protocol, ConnectionManager & shutdown tests
 ├── agents/
 │   └── agent.py          # Single agent script launched with agent name argument
 └── frontend/
@@ -146,7 +148,21 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/alerts/1/ack" | Conve
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/alerts/ack-all" | ConvertTo-Json -Depth 5
 ```
 
-### 7. Frontend Setup & Run
+### 7. Live WebSocket Listener (`ws_listen.py` & Browser Console)
+With the backend running (`.\venv\Scripts\uvicorn.exe app.main:app --port 8000`), watch live `status`, `alert`, and `metrics` events from `d:\Kushal\Projects\agentra\backend`:
+```powershell
+.\venv\Scripts\python.exe scripts\ws_listen.py
+```
+`ws_listen.py` connects to `ws://127.0.0.1:8000/ws` (or `MONITOR_WS_URL`), prints each JSON event on one line with a local timestamp prefix, sends `"ping"` every 20 seconds, and exits cleanly on `Ctrl+C` or server shutdown (`1001`).
+
+From an allowed browser origin (`http://localhost:5173` or `http://127.0.0.1:5173`), you can also test `/ws` in DevTools Console:
+```javascript
+const ws = new WebSocket("ws://127.0.0.1:8000/ws");
+ws.onmessage = (e) => console.log("WS:", JSON.parse(e.data));
+ws.onopen = () => ws.send("ping");
+```
+
+### 8. Frontend Setup & Run
 From `d:\Kushal\Projects\agentra\frontend`:
 ```powershell
 npm.cmd install

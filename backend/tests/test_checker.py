@@ -393,6 +393,8 @@ def test_lifespan_with_checker_enabled_starts_and_stops_cleanly(
     """App lifespan starts checker when CHECKER_ENABLED=True and cancels it cleanly on exit."""
     monkeypatch.setattr(config, "CHECKER_ENABLED", True)
     monkeypatch.setattr(config, "CHECK_INTERVAL", 0.02)
+    # Accelerated test clock below production startup range check.
+    monkeypatch.setattr(config, "validate_settings", lambda: None)
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")

@@ -362,6 +362,8 @@ def test_live_checker_loop_broadcasts_to_real_ws_client(
     monkeypatch.setattr(config, "CHECKER_ENABLED", True)
     monkeypatch.setattr(config, "CHECK_INTERVAL", 1)
     monkeypatch.setattr(config, "HEARTBEAT_TIMEOUT", 1)
+    # Accelerated test clock below production startup range check.
+    monkeypatch.setattr(config, "validate_settings", lambda: None)
 
     with TestClient(app) as tc:
         with tc.websocket_connect("/ws") as websocket:

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from typing import Any
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -24,11 +25,41 @@ setup_logging()
 logger = logging.getLogger(__name__)
 
 
+class StartupValidationError(RuntimeError):
+    """Raised when startup settings validation or database verification fails."""
+
+
+class AgentraAPI(FastAPI):
+    """FastAPI application that emits concise single-line ASGI startup failures."""
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "lifespan":
+            await super().__call__(scope, receive, send)
+            return
+
+        async def clean_send(message: dict[str, Any]) -> None:
+            startup_err = getattr(self.state, "_startup_error", None)
+            if message.get("type") == "lifespan.startup.failed" and startup_err:
+                await send({"type": "lifespan.startup.failed", "message": startup_err})
+                return
+            await send(message)
+
+        await super().__call__(scope, receive, clean_send)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize DB, reset stale statuses, start checker, and clean up on shutdown."""
+    """Validate config, check DB, reset stale statuses, start checker, and clean up."""
     setup_logging()
-    database.create_db_and_tables()
+    app.state._startup_error = None
+    try:
+        config.validate_settings()
+        database.create_db_and_tables(print_error=False)
+    except (config.SettingsError, RuntimeError) as exc:
+        msg = str(exc)
+        app.state._startup_error = msg
+        raise StartupValidationError(msg) from None
+
     seed_initial_agents()
     await status.reset_agents_on_startup()
     if config.CHECKER_ENABLED:
@@ -41,7 +72,7 @@ async def lifespan(app: FastAPI):
         process_manager.stop_all()
 
 
-app = FastAPI(title="Agentra API", version="0.1.0", lifespan=lifespan)
+app = AgentraAPI(title="Agentra API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

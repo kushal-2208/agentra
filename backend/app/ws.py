@@ -23,8 +23,8 @@ async def _safe_close(websocket: Any, code: int = 1001) -> None:
                 await close_fn(code=code)
             except TypeError:
                 await close_fn()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("WebSocket close ignored (%s)", type(exc).__name__)
 
 
 class ConnectionManager:

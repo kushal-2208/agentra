@@ -14,10 +14,13 @@ if str(BACKEND_DIR) not in sys.path:
 def main() -> int:
     """Print agents, open history rows, last 10 history rows, and last 10 alerts."""
     try:
-        from app.config import DATABASE_URL
-        from app.database import engine, format_db_connection_error
+        from app.config import get_database_url
+        from app.database import create_postgres_engine, format_db_connection_error
         from app.models import Agent, Alert, StatusHistory, serialize_utc
-    except RuntimeError as exc:
+
+        db_url = get_database_url(use_test=False)
+        engine = create_postgres_engine(db_url)
+    except (RuntimeError, SQLAlchemyError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -85,7 +88,7 @@ def main() -> int:
         return 0
     except (SQLAlchemyError, OSError) as exc:
         print(
-            format_db_connection_error(DATABASE_URL, exc, env_var="DATABASE_URL"),
+            format_db_connection_error(db_url, exc, env_var="DATABASE_URL"),
             file=sys.stderr,
         )
         return 1

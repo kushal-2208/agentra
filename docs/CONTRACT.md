@@ -30,28 +30,39 @@
 - A `.env` file lives at the project root (`agentra/.env`) and is **never committed**.
 - `.env.example` at the project root **is committed** and contains no real secrets.
 - Both `backend/app/config.py` and `agents/agent.py` load the root `.env` using an explicit path computed from `Path(__file__).resolve()`, so execution works from any working directory.
+- `config.validate_settings()` validates settings **at application startup** (not import time), stopping with a single clear message naming only the variable and allowed range without leaking secrets.
 
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `DATABASE_URL` | *(required)* | PostgreSQL connection URL for main DB (`postgresql+psycopg://USER:PASSWORD@localhost:5432/agentra`). URL-encode special password characters (`@`=`%40`, `:`=`%3A`, `/`=`%2F`, `#`=`%23`, `?`=`%3F`, `%`=`%25`). |
-| `TEST_DATABASE_URL` | *(required for tests)* | PostgreSQL connection URL for tests (`postgresql+psycopg://USER:PASSWORD@localhost:5432/agentra_test`). Must end with `_test` and differ from `DATABASE_URL`. |
-| `LLM_PROVIDER` | `mock` | `mock` (no API call or key), `groq` (primary hosted LLM), or `gemini` (backup). |
-| `LLM_API_KEY` | `""` | API key for Groq or Gemini. Empty in `mock` mode and `.env.example`. |
-| `LLM_MODEL` | `openai/gpt-oss-20b` | Model name used by the hosted LLM client. |
-| `TASK_EVERY` | `120` | Seconds between scheduled LLM calls when healthy. |
-| `HEARTBEAT_TIMEOUT` | `15` | Seconds without a heartbeat before an `active` agent is marked `fault`. |
-| `CHECK_INTERVAL` | `5` | Seconds between background timeout checker ticks. |
-| `CHECKER_ENABLED` | `true` | Enables (`true`) or disables (`false`) the background checker loop on app startup (disabled in normal tests). |
-| `WS_SEND_TIMEOUT` | `2.0` | Seconds allowed per WebSocket send before disconnecting a slow or stalled client. |
-| `TELEGRAM_TOKEN` | `""` | Telegram Bot token for fault alerts. Empty disables Telegram silently. |
-| `TELEGRAM_CHAT_ID` | `""` | Target Telegram chat ID for fault alerts. |
+| Variable | Default | Allowed Range / Rule | Description |
+| :--- | :--- | :--- | :--- |
+| `DATABASE_URL` | *(required)* | Non-empty string | PostgreSQL connection URL for main DB (`postgresql+psycopg://USER:PASSWORD@localhost:5432/agentra`). URL-encode special password characters (`@`=`%40`, `:`=`%3A`, `/`=`%2F`, `#`=`%23`, `?`=`%3F`, `%`=`%25`). |
+| `TEST_DATABASE_URL` | *(required for tests)* | Non-empty, ends with `_test`, differs from `DATABASE_URL` | PostgreSQL connection URL for tests (`postgresql+psycopg://USER:PASSWORD@localhost:5432/agentra_test`). |
+| `LLM_PROVIDER` | `mock` | `mock`, `groq`, `gemini` | LLM client provider used by `agents/agent.py`. |
+| `LLM_API_KEY` | `""` | Optional string | API key for Groq or Gemini. Empty in `mock` mode and `.env.example`. |
+| `LLM_MODEL` | `openai/gpt-oss-20b` | Non-empty string | Model name used by the hosted LLM client. |
+| `TASK_EVERY` | `120` | Positive integer | Seconds between scheduled LLM calls when healthy. |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | Root and Uvicorn log verbosity (falls back to `INFO`). All logs and tracebacks pass through `RedactingFormatter`. |
+| `HEARTBEAT_TIMEOUT` | `15` | `>= 10` and strictly `> CHECK_INTERVAL` | Seconds without a heartbeat before an `active` agent is marked `fault`. |
+| `CHECK_INTERVAL` | `5` | `>= 1` | Seconds between background timeout checker ticks. |
+| `CHECKER_ENABLED` | `true` | Boolean flag | Enables (`true`) or disables (`false`) the background checker loop on app startup (disabled in normal tests). |
+| `STOP_IGNORE_SECONDS` | `10` | `0` to `60` | Post-stop window (seconds) where late `/heartbeat` calls return `{"ok": true, "status": "ignored"}`. |
+| `WS_SEND_TIMEOUT` | `2.0` | `0.1` to `30` | Seconds allowed per WebSocket send before disconnecting a slow or stalled client. |
+| `TELEGRAM_TOKEN` | `""` | Optional string | Telegram Bot token for fault alerts. Empty disables Telegram silently. |
+| `TELEGRAM_CHAT_ID` | `""` | Optional string | Target Telegram chat ID for fault alerts. |
+
+### Logging & Secret Redaction (`app/logging_config.py`)
+- `setup_logging()` runs at startup and attaches `RedactingFormatter` to the root logger plus `uvicorn`, `uvicorn.error`, and `uvicorn.access` handlers.
+- Every formatted log message (including full exception tracebacks) masks:
+  - Passwords inside URLs (`scheme://user:password@host` -> `scheme://user:***@host`),
+  - Telegram bot tokens inside `/bot<token>` URLs (`/bot***/...`),
+  - `Bearer <token>` values (`Bearer ***`),
+  - Query parameters and JSON/dict fields named `api_key`, `apikey`, `token`, `password`, or `secret`.
 
 ---
 
 ## 3. Database Schema (PostgreSQL / SQLModel)
 **Owner: Member 1**
 
-- **Database engine:** PostgreSQL (`agentra` for app runtime, `agentra_test` for `pytest` runs) via `psycopg` (`postgresql+psycopg://...`) with `pool_pre_ping=True`.
+- **Database engine:** PostgreSQL (`agentra` for app runtime, `agentra_test` for `pytest` runs) via `psycopg` (`postgresql+psycopg://...`) with `pool_pre_ping=True`, `pool_size=5`, `max_overflow=5`, `pool_timeout=10`, `pool_recycle=1800`, and `connect_timeout=5` so the backend recovers automatically after transient DB outages and fails fast when PostgreSQL is down.
 - **Concurrency rule:** Open a short-lived SQLModel `Session` inside each request handler and each background checker tick; never share a single `Session` across async tasks or requests.
 - **Timestamp rule:** Store all datetimes as timezone-aware UTC (`TIMESTAMP WITH TIME ZONE` in PostgreSQL via `datetime.now(timezone.utc)` / `models.utc_now()`). Return all timestamps in JSON responses as ISO-8601 UTC strings ending in `"Z"` (for example, `2026-12-02T10:15:30Z`) via `models.serialize_utc()` so JavaScript `Date` does not interpret strings as local time.
 
@@ -132,8 +143,21 @@ Valid status values are strictly lowercase: `"active"`, `"fault"`, `"inactive"`.
 ## 5. REST API Endpoints
 **Owner: Member 1**
 
+OpenAPI groups endpoints under `health`, `agents` (including `POST /heartbeat`), `alerts`, `control`, and `history` (`/ws` is documented in the API description because OpenAPI 3.1 does not model WebSockets interactively).
+
+### Standard Error Responses
+- **`404 Not Found`:** `{"detail": "..."}` (unknown agent name/ID or alert ID).
+- **`422 Unprocessable Entity`:** FastAPI/Pydantic request or query parameter validation error payload.
+- **`500 Internal Server Error`:** `{"detail": "Internal server error"}` (traceback and secrets are never returned; full redacted traceback is logged server-side).
+- **`503 Service Unavailable`:** `{"detail": "Database unavailable"}` with `Retry-After: 5` header whenever PostgreSQL connection/pool errors (`OperationalError`, `InterfaceError`, `DisconnectionError`, `TimeoutError`) occur, logged as `WARNING` without connection URLs. *(Exception: `GET /health/ready` returns its dedicated `not_ready` schema below.)*
+
 ### `GET /health` *(Member 1)*
-- **Response `200`:** `{"status": "ok", "service": "agentra"}`
+- **Response `200`:** `{"status": "ok", "service": "agentra"}` (liveness check; does not touch PostgreSQL).
+
+### `GET /health/ready` *(Member 1)*
+- Runs `SELECT 1` with a short timeout (`<= 5s`).
+- **Response `200`:** `{"status": "ready", "database": "ok"}`
+- **Response `503`:** `{"status": "not_ready", "database": "unavailable"}`
 
 ### `POST /heartbeat` *(Member 1)*
 - **Request JSON:**

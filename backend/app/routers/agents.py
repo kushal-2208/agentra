@@ -5,12 +5,21 @@ from sqlalchemy import and_
 from sqlmodel import Session, select
 
 from app.database import get_session
-from app.models import Agent, AgentRead, StatusHistory, serialize_utc
+from app.models import Agent, AgentRead, ErrorResponse, StatusHistory, serialize_utc
 
 router = APIRouter(tags=["agents"])
 
 
-@router.get("/agents", response_model=list[AgentRead])
+@router.get(
+    "/agents",
+    response_model=list[AgentRead],
+    summary="List all agents",
+    description="Return all monitored agents ordered by ID with UTC 'Z' timestamps.",
+    responses={
+        200: {"description": "Current list of monitored agents."},
+        503: {"description": "Database unavailable.", "model": ErrorResponse},
+    },
+)
 def list_agents(session: Session = Depends(get_session)) -> list[AgentRead]:
     """Return all registered agents ordered by ID with UTC 'Z' timestamps."""
     rows = session.exec(

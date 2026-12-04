@@ -4,7 +4,7 @@ import math
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field as PydanticField, field_validator
+from pydantic import BaseModel, ConfigDict, Field as PydanticField, field_validator
 from sqlalchemy import Index, UniqueConstraint, text
 from sqlmodel import Field, SQLModel
 
@@ -75,6 +75,18 @@ class Alert(SQLModel, table=True):
 
 class HeartbeatRequest(BaseModel):
     """Incoming heartbeat payload sent every 5 seconds by agents/agent.py."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "name": "Support Bot",
+                "status": "ok",
+                "cpu": 14.2,
+                "memory": 42.1,
+                "error": None,
+            }
+        }
+    )
 
     name: str = PydanticField(..., min_length=1)
     status: Literal["ok", "error"]
@@ -154,3 +166,23 @@ class HistoryResponse(BaseModel):
     rows: list[HistoryRowRead]
     seconds_by_status: dict[str, float]
     uptime_percent: float
+
+
+class ErrorResponse(BaseModel):
+    """Standard JSON error payload returned on 4xx/5xx responses."""
+
+    detail: str
+
+
+class HealthResponse(BaseModel):
+    """Liveness check response."""
+
+    status: str = "ok"
+    service: str = "agentra"
+
+
+class ReadinessResponse(BaseModel):
+    """Database readiness check response."""
+
+    status: str
+    database: str

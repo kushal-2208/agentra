@@ -27,19 +27,21 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        from app.config import DATABASE_URL
+        from app.config import get_database_url
         from app.database import (
             AGENTRA_DROP_ORDER,
             AGENTRA_TABLES,
-            engine,
+            create_postgres_engine,
             format_db_connection_error,
         )
         from app.seed import seed_initial_agents
+
+        db_url = get_database_url(use_test=False)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
-    parsed = make_url(DATABASE_URL)
+    parsed = make_url(db_url)
     host = (parsed.host or "").lower()
     port = parsed.port or 5432
     db_name = parsed.database or ""
@@ -68,13 +70,14 @@ def main() -> int:
             print("Confirmation did not match. Reset aborted.", file=sys.stderr)
             return 1
 
+    eng = create_postgres_engine(db_url)
     try:
-        with engine.connect() as conn:
+        with eng.connect() as conn:
             conn.execute(text("SELECT 1"))
 
-        SQLModel.metadata.drop_all(engine, tables=AGENTRA_DROP_ORDER)
-        SQLModel.metadata.create_all(engine, tables=AGENTRA_TABLES)
-        created = seed_initial_agents(engine)
+        SQLModel.metadata.drop_all(eng, tables=AGENTRA_DROP_ORDER)
+        SQLModel.metadata.create_all(eng, tables=AGENTRA_TABLES)
+        created = seed_initial_agents(eng)
         print(
             f"Database '{db_name}' reset complete: Agentra tables recreated and "
             f"{created} default agents seeded."
@@ -82,12 +85,12 @@ def main() -> int:
         return 0
     except (SQLAlchemyError, OSError) as exc:
         print(
-            format_db_connection_error(DATABASE_URL, exc, env_var="DATABASE_URL"),
+            format_db_connection_error(db_url, exc, env_var="DATABASE_URL"),
             file=sys.stderr,
         )
         return 1
     finally:
-        engine.dispose()
+        eng.dispose()
 
 
 if __name__ == "__main__":

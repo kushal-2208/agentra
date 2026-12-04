@@ -48,6 +48,7 @@ CHECKER_ENABLED = os.getenv("CHECKER_ENABLED", "true").strip().lower() in {
     "on",
 }
 STOP_IGNORE_SECONDS = 10
+WS_SEND_TIMEOUT = float(os.getenv("WS_SEND_TIMEOUT", "2.0"))
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")

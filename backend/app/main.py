@@ -2,10 +2,10 @@
 
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import config, database, process_manager, status
+from app import config, database, process_manager, status, ws
 from app.config import ALLOWED_ORIGINS
 from app.routers import agents, alerts, control, heartbeat, history
 from app.seed import seed_initial_agents
@@ -14,6 +14,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -27,6 +28,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await ws.manager.close_all(code=1001)
         await status.stop_checker()
         process_manager.stop_all()
 
@@ -52,3 +54,26 @@ app.include_router(history.router)
 def health_check() -> dict[str, str]:
     """Basic health check endpoint for frontend and smoke testing."""
     return {"status": "ok", "service": "agentra"}
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket) -> None:
+    """Serve live dashboard updates over WebSocket with Origin validation."""
+    origin = websocket.headers.get("origin")
+    if origin is not None and origin not in ALLOWED_ORIGINS:
+        logger.warning("Rejected WebSocket connection from disallowed origin")
+        await websocket.close(code=1008)
+        return
+
+    await ws.manager.connect(websocket)
+    try:
+        while True:
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+            if message.get("text") == "ping":
+                await ws.manager.send_json(websocket, {"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        ws.manager.disconnect(websocket)

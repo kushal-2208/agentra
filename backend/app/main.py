@@ -1,9 +1,18 @@
 """FastAPI application entrypoint, CORS, lifespan seeding, and router wiring."""
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy import text
+from sqlalchemy.exc import (
+    DisconnectionError,
+    InterfaceError,
+    OperationalError,
+    TimeoutError as SQLAlchemyTimeoutError,
+)
 
 from app import config, database, process_manager, status, ws
 from app.config import ALLOWED_ORIGINS
@@ -48,11 +57,87 @@ app.include_router(alerts.router)
 app.include_router(control.router)
 app.include_router(history.router)
 
+_DB_CONNECTION_ERRORS = (
+    OperationalError,
+    InterfaceError,
+    DisconnectionError,
+    SQLAlchemyTimeoutError,
+)
+
+
+async def _database_unavailable_handler(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    """Return 503 Retry-After when PostgreSQL connectivity fails."""
+    logger.warning(
+        "Database unavailable during %s %s (%s)",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database unavailable"},
+        headers={"Retry-After": "5"},
+    )
+
+
+for _db_exc in _DB_CONNECTION_ERRORS:
+    app.add_exception_handler(_db_exc, _database_unavailable_handler)
+
+
+async def _unhandled_exception_handler(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    """Log unhandled traceback through redacting logger and return generic 500 JSON."""
+    logger.exception(
+        "Unhandled server error processing %s %s",
+        request.method,
+        request.url.path,
+        exc_info=exc,
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"},
+    )
+
+
+app.add_exception_handler(Exception, _unhandled_exception_handler)
+
+
+def _check_database_ready() -> None:
+    """Execute SELECT 1 on the active engine to verify database readiness."""
+    eng = database.engine
+    if eng is None:
+        raise RuntimeError("Database engine is not initialized")
+    with eng.connect() as conn:
+        conn.execute(text("SELECT 1"))
+
 
 @app.get("/health", tags=["health"])
 def health_check() -> dict[str, str]:
     """Basic health check endpoint for frontend and smoke testing."""
     return {"status": "ok", "service": "agentra"}
+
+
+@app.get("/health/ready", tags=["health"])
+async def readiness_check() -> Response:
+    """Verify PostgreSQL connectivity and report service readiness."""
+    try:
+        await asyncio.wait_for(asyncio.to_thread(_check_database_ready), timeout=5.0)
+        return JSONResponse(
+            status_code=200,
+            content={"status": "ready", "database": "ok"},
+        )
+    except Exception as exc:
+        logger.warning(
+            "Readiness check failed: database unavailable (%s)",
+            type(exc).__name__,
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "database": "unavailable"},
+        )
 
 
 @app.websocket("/ws")

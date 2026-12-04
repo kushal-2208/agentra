@@ -62,6 +62,7 @@ async def set_status(
     *,
     _already_locked: bool = False,
     _now: Optional[datetime] = None,
+    _broadcast: bool = True,
 ) -> bool:
     """Update agent status, close/open history rows, create fault alerts, and emit events.
 
@@ -84,6 +85,7 @@ async def set_status(
     old_status = agent.status
     changed = old_status != new_status
     created_alert: Optional[Alert] = None
+    new_history: Optional[StatusHistory] = None
 
     if changed:
         open_history = session.exec(
@@ -98,14 +100,13 @@ async def set_status(
             # never sees two open rows transiently before the INSERT below.
             session.flush()
 
-        session.add(
-            StatusHistory(
-                agent_id=agent.id,
-                status=new_status,
-                started_at=now,
-                ended_at=None,
-            )
+        new_history = StatusHistory(
+            agent_id=agent.id,
+            status=new_status,
+            started_at=now,
+            ended_at=None,
         )
+        session.add(new_history)
         agent.status = new_status
 
         if new_status == "fault":
@@ -122,6 +123,8 @@ async def set_status(
 
     session.commit()
     session.refresh(agent)
+    if new_history is not None:
+        session.refresh(new_history)
     if created_alert is not None:
         session.refresh(created_alert)
 
@@ -148,27 +151,31 @@ async def set_status(
                 exc,
             )
 
-    await ws.broadcast(
-        {
-            "type": "status",
-            "agent_id": agent.id,
-            "agent": agent.name,
-            "old_status": old_status,
-            "status": new_status,
-        }
-    )
-
-    if created_alert is not None:
+    if _broadcast:
+        status_since = serialize_utc(new_history.started_at if new_history is not None else now)
         await ws.broadcast(
             {
-                "type": "alert",
-                "id": created_alert.id,
+                "type": "status",
                 "agent_id": agent.id,
                 "agent": agent.name,
-                "message": created_alert.message,
-                "created_at": serialize_utc(created_alert.created_at),
+                "old_status": old_status,
+                "status": new_status,
+                "status_since": status_since,
             }
         )
+
+        if created_alert is not None:
+            await ws.broadcast(
+                {
+                    "type": "alert",
+                    "id": created_alert.id,
+                    "agent_id": agent.id,
+                    "agent": agent.name,
+                    "message": created_alert.message,
+                    "created_at": serialize_utc(created_alert.created_at),
+                    "acknowledged": created_alert.acknowledged,
+                }
+            )
 
     return True
 
@@ -330,6 +337,7 @@ async def reset_agents_on_startup() -> int:
                     reason="backend restarted",
                     count_error=False,
                     _already_locked=True,
+                    _broadcast=False,
                 )
                 if changed:
                     reset_count += 1

@@ -158,13 +158,19 @@ def test_ok_and_repeated_ok_transitions_and_history(
         assert len(session.exec(select(Alert)).all()) == 0
 
     assert [e["type"] for e in events] == ["status", "metrics"]
-    assert events[0] == {
-        "type": "status",
-        "agent_id": 1,
-        "agent": "Support Bot",
-        "old_status": "inactive",
-        "status": "active",
+    assert set(events[0].keys()) == {
+        "type",
+        "agent_id",
+        "agent",
+        "old_status",
+        "status",
+        "status_since",
     }
+    assert events[0]["agent_id"] == 1
+    assert events[0]["agent"] == "Support Bot"
+    assert events[0]["old_status"] == "inactive"
+    assert events[0]["status"] == "active"
+    assert events[0]["status_since"].endswith("Z")
     assert events[1]["last_heartbeat"].endswith("Z")
 
     # Verify GET /agents returns the updated status and Z timestamp.

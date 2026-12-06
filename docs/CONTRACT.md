@@ -39,7 +39,11 @@
 | `LLM_PROVIDER` | `mock` | `mock`, `groq`, `gemini` | LLM client provider used by `agents/agent.py`. |
 | `LLM_API_KEY` | `""` | Optional string | API key for Groq or Gemini. Empty in `mock` mode and `.env.example`. |
 | `LLM_MODEL` | `openai/gpt-oss-20b` | Non-empty string | Model name used by the hosted LLM client. |
-| `TASK_EVERY` | `120` | Positive integer | Seconds between scheduled LLM calls when healthy. |
+| `BEAT_EVERY` | `5` | Positive number | Seconds between agent `POST /heartbeat` calls in `agents/agent.py` (3s request timeout). |
+| `TASK_EVERY` | `120` | Positive integer | Seconds between scheduled LLM calls in `agents/agent.py` when healthy. |
+| `RETRY_AFTER_FAIL` | `30` | Positive integer | Seconds before retrying a failed LLM call in `agents/agent.py`. |
+| `MOCK_FAIL_RATE` | `0.0` | `0.0` to `1.0` | Optional failure simulation rate when `LLM_PROVIDER=mock`. |
+| `MOCK_DELAY` | `0.0` | Non-negative float | Optional simulated latency (seconds) when `LLM_PROVIDER=mock`. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | Root and Uvicorn log verbosity (falls back to `INFO`). All logs and tracebacks pass through `RedactingFormatter`. |
 | `HEARTBEAT_TIMEOUT` | `15` | `>= 10` and strictly `> CHECK_INTERVAL` | Seconds without a heartbeat before an `active` agent is marked `fault`. |
 | `CHECK_INTERVAL` | `5` | `>= 1` | Seconds between background timeout checker ticks. |
@@ -345,15 +349,21 @@ OpenAPI groups endpoints under `health`, `agents` (including `POST /heartbeat`),
 ---
 
 ## 8. Agent Runner CLI & Runtime Contract (`agents/agent.py`)
-**Owner: Member 1**
+**Owner: Member 1** *(runtime implementation built by Member 2)*
 
 - **CLI Invocation:**
   `<backend venv python> agents/agent.py "<Agent Name>"`
   Example: `.\backend\venv\Scripts\python.exe agents\agent.py "Support Bot"`
-- **Heartbeat Loop:** Sends `POST http://127.0.0.1:8000/heartbeat` every `5` seconds with `psutil` CPU % and memory %.
-- **LLM Cadence & Failure Behavior:**
-  - Executes a lightweight role-specific prompt against `LLM_PROVIDER` (`groq`, `gemini`, or `mock`) every `TASK_EVERY` seconds (default `120`).
-  - `LLM_PROVIDER=mock` requires no API key and makes no external network call; it may simulate failures for testing.
-  - Remembers the result of its most recent LLM call:
-    - While the latest LLM call failed (401, 429, timeout, or simulated error), **every** 5-second heartbeat sends `status: "error"` with that same error message, and the agent retries the LLM call after **30 seconds** instead of `TASK_EVERY` (120 seconds).
-    - Once the next LLM call succeeds, the agent resumes sending `status: "ok"` and returns to the normal `TASK_EVERY` (120s) interval.
+- **Non-Blocking Heartbeat Requirement (Critical):**
+  - The agent's heartbeat loop **MUST NEVER be blocked by AI/LLM calls**.
+  - AI/LLM calls MUST run inside a **separate worker thread**, while the main loop sends `POST http://127.0.0.1:8000/heartbeat` every `BEAT_EVERY = 5` seconds with a **3-second request timeout** (`timeout=3`), reading the latest cached LLM result. This keeps consecutive heartbeat gaps under ~`8` seconds, safely below the backend's `HEARTBEAT_TIMEOUT = 15` second limit.
+  - The heartbeat JSON payload format is unchanged (`{"name", "status", "cpu", "memory", "error"}` with `psutil` CPU % and memory %).
+- **LLM Cadence, Providers & Failure Behavior:**
+  - The worker thread executes a lightweight role-specific prompt with a **15-second AI call timeout** every `TASK_EVERY = 120` seconds while healthy, and retries after `RETRY_AFTER_FAIL = 30` seconds following a failure.
+  - Providers:
+    - `mock` (`LLM_PROVIDER=mock`, default): uses no network and no API key; `MOCK_FAIL_RATE` and `MOCK_DELAY` are optional overrides for testing.
+    - `groq`: primary hosted provider using `LLM_MODEL` (default `openai/gpt-oss-20b`).
+    - `gemini`: backup provider using OpenAI-compatible endpoint `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
+  - Remembers the result of its most recent AI call:
+    - While the latest AI call failed (`401`, `429`, `15s` timeout, or simulated error), **every** 5-second heartbeat sends `status: "error"` with that same error message until the next AI call succeeds (and retries every `RETRY_AFTER_FAIL = 30` seconds).
+    - Once the next AI call succeeds, the agent resumes sending `status: "ok"` on every 5-second heartbeat and returns to the normal `TASK_EVERY = 120` second interval.

@@ -9,21 +9,25 @@ CLI Convention:
 Runtime Behavior (for Member 2 implementation):
     1. Load environment variables from the project root `.env` using an explicit
        Path(__file__).resolve() path so the script works from any working folder.
-    2. Send a POST http://127.0.0.1:8000/heartbeat request every 5 seconds with
-       CPU % and memory % collected via psutil:
+    2. Non-Blocking Main Heartbeat Loop: send POST http://127.0.0.1:8000/heartbeat
+       every BEAT_EVERY seconds (default 5) with a 3-second HTTP timeout and
+       CPU % / memory % from psutil:
        {"name": agent_name, "status": "ok"|"error", "cpu": float, "memory": float, "error": str|None}
-    3. Run a small LLM task every TASK_EVERY seconds (default 120) using
-       LLM_PROVIDER ("mock", "groq", or "gemini"). LLM_PROVIDER=mock must work
-       without an API key or network request.
-    4. Decision-1 Failure & Retry Rule:
-       - Remember the result of the most recent LLM call.
-       - While that latest LLM result is a failure (e.g. 401, 429, timeout, or
-         simulated mock failure), EVERY 5-second heartbeat sends status="error"
-         with that same error message, and the agent retries the LLM call after
-         30 seconds instead of waiting TASK_EVERY (120 seconds).
-       - Once the next LLM call succeeds, resume sending status="ok" on every
+       The heartbeat loop MUST NEVER be blocked by AI/LLM calls (gap stays < ~8s,
+       safely below the backend's 15s HEARTBEAT_TIMEOUT).
+    3. Separate Worker Thread for LLM Calls: run the LLM prompt (15s timeout) in a
+       background worker thread every TASK_EVERY seconds (default 120) via
+       LLM_PROVIDER ("mock", "groq", or "gemini" OpenAI-compatible endpoint).
+       LLM_PROVIDER=mock uses no network or API key and supports optional
+       MOCK_FAIL_RATE=0.05 and MOCK_DELAY=1 (seconds) overrides.
+    4. Failure & Retry Rule:
+       - Remember the result of the most recent AI call.
+       - While that latest call failed (e.g. 401, 429, 15s timeout, or simulated
+         mock failure), EVERY 5-second heartbeat sends status="error" with that same
+         error message, and the worker retries after RETRY_AFTER_FAIL=30 seconds.
+       - Once the next AI call succeeds, resume sending status="ok" on every
          5-second heartbeat (triggering backend auto-recovery to "active") and
-         return to the normal TASK_EVERY interval.
+         return to the normal TASK_EVERY=120s interval.
 """
 
 import os

@@ -2,6 +2,11 @@
 
 **Agentra** is a real-time web dashboard to monitor, control, and audit AI agents. It displays live agent statuses (`active`, `fault`, `inactive`), system metrics (CPU %, memory %, error count), status history and uptime statistics, and fault alerts over WebSocket and optional Telegram notifications.
 
+### Docs
+- [docs/CONTRACT.md](docs/CONTRACT.md) — Shared database schema, status rules, REST API, WebSocket events, and runtime contracts
+- [docs/HANDOFF.md](docs/HANDOFF.md) — Step-by-step Windows setup and handoff guide for Member 2
+- [docs/AI_RULES.md](docs/AI_RULES.md) — Copy-paste Antigravity rules for every team member
+
 ---
 
 ## Folder Structure
@@ -12,7 +17,9 @@ agentra/
 ├── .gitignore            # Ignores venv, node_modules, .env, *.db, etc.
 ├── README.md
 ├── docs/
-│   └── CONTRACT.md       # Shared schema, REST API, WebSocket, and interface contract
+│   ├── CONTRACT.md       # Shared schema, REST API, WebSocket, and interface contract
+│   ├── HANDOFF.md        # Member 2 Windows setup, layout, and handoff guide
+│   └── AI_RULES.md       # Copy-paste Antigravity rules for team prompts
 ├── backend/
 │   ├── pytest.ini        # Pytest configuration
 │   ├── requirements.txt  # Pinned Python dependencies

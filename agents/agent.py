@@ -19,7 +19,7 @@ Runtime Behavior (for Member 2 implementation):
        background worker thread every TASK_EVERY seconds (default 120) via
        LLM_PROVIDER ("mock", "groq", or "gemini" OpenAI-compatible endpoint).
        LLM_PROVIDER=mock uses no network or API key and supports optional
-       MOCK_FAIL_RATE and MOCK_DELAY overrides.
+       MOCK_FAIL_RATE=0.05 and MOCK_DELAY=1 (seconds) overrides.
     4. Failure & Retry Rule:
        - Remember the result of the most recent AI call.
        - While that latest call failed (e.g. 401, 429, 15s timeout, or simulated

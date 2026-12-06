@@ -42,8 +42,8 @@
 | `BEAT_EVERY` | `5` | Positive number | Seconds between agent `POST /heartbeat` calls in `agents/agent.py` (3s request timeout). |
 | `TASK_EVERY` | `120` | Positive integer | Seconds between scheduled LLM calls in `agents/agent.py` when healthy. |
 | `RETRY_AFTER_FAIL` | `30` | Positive integer | Seconds before retrying a failed LLM call in `agents/agent.py`. |
-| `MOCK_FAIL_RATE` | `0.0` | `0.0` to `1.0` | Optional failure simulation rate when `LLM_PROVIDER=mock`. |
-| `MOCK_DELAY` | `0.0` | Non-negative float | Optional simulated latency (seconds) when `LLM_PROVIDER=mock`. |
+| `MOCK_FAIL_RATE` | `0.05` | `0.0` to `1.0` | Optional failure simulation rate when `LLM_PROVIDER=mock`. |
+| `MOCK_DELAY` | `1` | Non-negative float | Optional simulated latency (seconds) when `LLM_PROVIDER=mock`. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | Root and Uvicorn log verbosity (falls back to `INFO`). All logs and tracebacks pass through `RedactingFormatter`. |
 | `HEARTBEAT_TIMEOUT` | `15` | `>= 10` and strictly `> CHECK_INTERVAL` | Seconds without a heartbeat before an `active` agent is marked `fault`. |
 | `CHECK_INTERVAL` | `5` | `>= 1` | Seconds between background timeout checker ticks. |
@@ -361,7 +361,7 @@ OpenAPI groups endpoints under `health`, `agents` (including `POST /heartbeat`),
 - **LLM Cadence, Providers & Failure Behavior:**
   - The worker thread executes a lightweight role-specific prompt with a **15-second AI call timeout** every `TASK_EVERY = 120` seconds while healthy, and retries after `RETRY_AFTER_FAIL = 30` seconds following a failure.
   - Providers:
-    - `mock` (`LLM_PROVIDER=mock`, default): uses no network and no API key; `MOCK_FAIL_RATE` and `MOCK_DELAY` are optional overrides for testing.
+    - `mock` (`LLM_PROVIDER=mock`, default): uses no network and no API key; `MOCK_FAIL_RATE=0.05` and `MOCK_DELAY=1` (seconds) are optional defaults/overrides for testing.
     - `groq`: primary hosted provider using `LLM_MODEL` (default `openai/gpt-oss-20b`).
     - `gemini`: backup provider using OpenAI-compatible endpoint `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
   - Remembers the result of its most recent AI call:

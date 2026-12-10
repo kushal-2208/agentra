@@ -201,8 +201,8 @@ def test_database_unavailable_returns_503_with_retry_after_and_ws_unaffected(
             app.dependency_overrides.pop(get_session, None)
 
     # Confirm 404, 422, 501, and WebSocket remain unaffected.
-    assert client.post("/agents/1/stop").status_code == 501
-    assert client.post("/agents/1/restart").status_code == 501
+    assert client.post("/agents/9999/stop").status_code == 404
+    assert client.get("/agents/1/history").status_code == 501
     assert client.post("/alerts/9999/ack").status_code == 404
     assert client.post("/heartbeat", json={"name": "Support Bot"}).status_code == 422
 
@@ -348,10 +348,18 @@ def test_openapi_metadata_tags_summaries_stubs_and_example(client: TestClient) -
             assert op.get("summary"), f"Missing summary for {method.upper()} {path}"
             assert op.get("description"), f"Missing description for {method.upper()} {path}"
 
+    for control_path in [
+        "/agents/{id}/start",
+        "/agents/{id}/stop",
+        "/agents/{id}/restart",
+    ]:
+        control_op = spec["paths"][control_path]["post"]
+        assert "200" in control_op["responses"]
+        assert "404" in control_op["responses"]
+        assert "503" in control_op["responses"]
+        assert "501" not in control_op["responses"]
+
     for stub_path, stub_method in [
-        ("/agents/{id}/start", "post"),
-        ("/agents/{id}/stop", "post"),
-        ("/agents/{id}/restart", "post"),
         ("/agents/{id}/history", "get"),
     ]:
         stub_op = spec["paths"][stub_path][stub_method]

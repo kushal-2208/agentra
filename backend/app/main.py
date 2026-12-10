@@ -109,27 +109,6 @@ app = AgentraAPI(
 
 _STUB_OPERATION_DOCS: dict[tuple[str, str], tuple[str, str]] = {
     (
-        "/agents/{id}/start",
-        "post",
-    ): (
-        "Start agent subprocess",
-        "Start the agent subprocess for `{id}` and return updated status. Implemented by Member 2.",
-    ),
-    (
-        "/agents/{id}/stop",
-        "post",
-    ): (
-        "Stop agent subprocess",
-        "Stop the running agent subprocess for `{id}`. Implemented by Member 2.",
-    ),
-    (
-        "/agents/{id}/restart",
-        "post",
-    ): (
-        "Restart agent subprocess",
-        "Restart the agent subprocess for `{id}`. Implemented by Member 2.",
-    ),
-    (
         "/agents/{id}/history",
         "get",
     ): (

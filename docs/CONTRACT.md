@@ -208,8 +208,13 @@ OpenAPI groups endpoints under `health`, `agents` (including `POST /heartbeat`),
 
 ### `POST /agents/{id}/start` | `POST /agents/{id}/stop` | `POST /agents/{id}/restart` *(Member 2)*
 - **Responses:**
+  - `200` with `{"id": 1, "name": "Support Bot", "status": "inactive"}` (`AgentControlResponse`: `id`, `name`, `status` only).
   - `404` if `id` does not exist.
-  - `200` with updated agent status payload (for example, `{"id": 1, "name": "Support Bot", "status": "inactive"}`).
+  - `422` if `id` is not an integer.
+- **Behavior & Edge Cases:**
+  - **`POST /agents/{id}/start`:** Calls `status.clear_stopped(agent.id)`, starts the agent subprocess (`agents/agent.py "<name>"`) via `asyncio.to_thread(process_manager.start, agent.name)` if not already running, and returns the current DB status immediately (typically `"inactive"` until the agent's first `"ok"` heartbeat transitions it to `"active"` over WebSocket). Calling `start` when already running returns `200` without spawning a second process.
+  - **`POST /agents/{id}/stop`:** Terminates any running subprocess for that agent via `asyncio.to_thread(process_manager.stop, agent.name)` (waits up to 5s, then kills), calls `status.mark_stopped(agent.id)` so late heartbeats are ignored for `STOP_IGNORE_SECONDS` (`10s`), and calls `await status.set_status(session, agent, "inactive", reason="stopped by user", count_error=False)` (never creates a fault alert or increments `error_count`). Safe/idempotent when no subprocess is tracked or the agent is already `"inactive"`.
+  - **`POST /agents/{id}/restart`:** Calls `status.clear_stopped(agent.id)` before spawning, stops any running subprocess then starts a fresh one via `asyncio.to_thread(process_manager.restart, agent.name)`, and returns the current DB status immediately.
 
 ### `GET /agents/{id}/history` *(Member 2)*
 - **Responses:**
@@ -339,9 +344,10 @@ OpenAPI groups endpoints under `health`, `agents` (including `POST /heartbeat`),
   - `def send_telegram_alert(text: str) -> None`
   - Uses `requests.post(..., timeout=5)`. Silently does nothing if `TELEGRAM_TOKEN` (or `TELEGRAM_CHAT_ID`) is empty. Called via `asyncio.to_thread` so it never blocks the event loop.
 - **`backend/app/process_manager.py` (`Member 2`):**
-  - `def start(agent_name: str) -> int | None`
-  - `def stop(agent_name: str) -> bool`
-  - `def restart(agent_name: str) -> int | None`
+  - `def start(agent_name: str) -> int | None` — idempotently spawns `sys.executable` running `config.AGENT_SCRIPT_PATH` with `cwd=config.ROOT_DIR` in a new process group (`CREATE_NEW_PROCESS_GROUP` on Windows), redirecting output to git-ignored `logs/agents/<name>.log`.
+  - `def stop(agent_name: str) -> bool` — terminates the tracked subprocess (waiting up to 5s before killing) and returns `True` if one was stopped, `False` otherwise.
+  - `def restart(agent_name: str) -> int | None` — stops any running subprocess then starts a new one.
+  - `def is_running(agent_name: str) -> bool` — cleans exited processes and reports whether `agent_name` currently has a live subprocess.
   - `def stop_all() -> None` — terminates every agent subprocess started by this backend; called in FastAPI's lifespan shutdown handler.
 - **`frontend/src/components/History.jsx` (`Member 2`):**
   - Accepts `agentId` prop (`function History({ agentId })`) and fetches `GET http://127.0.0.1:8000/agents/${agentId}/history` to render the Recharts donut chart, uptime %, and history table.

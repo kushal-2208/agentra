@@ -6,7 +6,6 @@ from contextlib import asynccontextmanager
 from typing import Any
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 from sqlalchemy.exc import (
@@ -106,78 +105,6 @@ app = AgentraAPI(
     openapi_tags=_OPENAPI_TAGS,
     lifespan=lifespan,
 )
-
-_STUB_OPERATION_DOCS: dict[tuple[str, str], tuple[str, str]] = {
-    (
-        "/agents/{id}/history",
-        "get",
-    ): (
-        "Get agent status history",
-        "Return status history rows, seconds per status, and uptime %. Implemented by Member 2.",
-    ),
-}
-
-
-def _custom_openapi() -> dict[str, Any]:
-    """Attach Member 2 stub documentation and common error responses to OpenAPI schema."""
-    if app.openapi_schema is not None:
-        return app.openapi_schema
-
-    schema = get_openapi(
-        title=app.title,
-        version=app.version,
-        description=app.description,
-        tags=_OPENAPI_TAGS,
-        routes=app.routes,
-    )
-    paths = schema.get("paths", {})
-    for (path, method), (summary, desc) in _STUB_OPERATION_DOCS.items():
-        op = paths.get(path, {}).get(method)
-        if not isinstance(op, dict):
-            continue
-        op["summary"] = summary
-        op["description"] = desc
-        responses = op.setdefault("responses", {})
-        responses.setdefault("200", {"description": "Operation completed successfully."})
-        responses.setdefault(
-            "404",
-            {
-                "description": "Agent not found.",
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": "#/components/schemas/ErrorResponse"}
-                    }
-                },
-            },
-        )
-        responses.setdefault(
-            "501",
-            {
-                "description": "Stub endpoint not implemented yet (Implemented by Member 2).",
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": "#/components/schemas/ErrorResponse"}
-                    }
-                },
-            },
-        )
-        responses.setdefault(
-            "503",
-            {
-                "description": "Database unavailable.",
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": "#/components/schemas/ErrorResponse"}
-                    }
-                },
-            },
-        )
-
-    app.openapi_schema = schema
-    return app.openapi_schema
-
-
-app.openapi = _custom_openapi  # type: ignore[method-assign]
 
 app.add_middleware(
     CORSMiddleware,

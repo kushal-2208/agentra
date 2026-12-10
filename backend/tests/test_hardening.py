@@ -200,9 +200,9 @@ def test_database_unavailable_returns_503_with_retry_after_and_ws_unaffected(
         finally:
             app.dependency_overrides.pop(get_session, None)
 
-    # Confirm 404, 422, 501, and WebSocket remain unaffected.
+    # Confirm 404, 422, and WebSocket remain unaffected.
     assert client.post("/agents/9999/stop").status_code == 404
-    assert client.get("/agents/1/history").status_code == 501
+    assert client.get("/agents/9999/history").status_code == 404
     assert client.post("/alerts/9999/ack").status_code == 404
     assert client.post("/heartbeat", json={"name": "Support Bot"}).status_code == 422
 
@@ -328,8 +328,8 @@ def test_validate_settings_rules_and_clean_asgi_startup_failure(
     assert "Traceback" not in failed_msgs[0]["message"]
 
 
-def test_openapi_metadata_tags_summaries_stubs_and_example(client: TestClient) -> None:
-    """/openapi.json includes required tags, summaries, /ws docs, 501/503, and example body."""
+def test_openapi_metadata_tags_summaries_and_example(client: TestClient) -> None:
+    """/openapi.json includes required tags, summaries, /ws docs, 503s, and example body."""
     app.openapi_schema = None
     res = client.get("/openapi.json")
     assert res.status_code == 200
@@ -348,24 +348,17 @@ def test_openapi_metadata_tags_summaries_stubs_and_example(client: TestClient) -
             assert op.get("summary"), f"Missing summary for {method.upper()} {path}"
             assert op.get("description"), f"Missing description for {method.upper()} {path}"
 
-    for control_path in [
-        "/agents/{id}/start",
-        "/agents/{id}/stop",
-        "/agents/{id}/restart",
-    ]:
-        control_op = spec["paths"][control_path]["post"]
-        assert "200" in control_op["responses"]
-        assert "404" in control_op["responses"]
-        assert "503" in control_op["responses"]
-        assert "501" not in control_op["responses"]
-
-    for stub_path, stub_method in [
+    for endpoint_path, method in [
+        ("/agents/{id}/start", "post"),
+        ("/agents/{id}/stop", "post"),
+        ("/agents/{id}/restart", "post"),
         ("/agents/{id}/history", "get"),
     ]:
-        stub_op = spec["paths"][stub_path][stub_method]
-        assert "Implemented by Member 2" in stub_op["description"]
-        assert "501" in stub_op["responses"]
-        assert "503" in stub_op["responses"]
+        endpoint_op = spec["paths"][endpoint_path][method]
+        assert "200" in endpoint_op["responses"]
+        assert "404" in endpoint_op["responses"]
+        assert "503" in endpoint_op["responses"]
+        assert "501" not in endpoint_op["responses"]
 
     assert "503" in spec["paths"]["/health/ready"]["get"]["responses"]
     assert "503" in spec["paths"]["/agents"]["get"]["responses"]

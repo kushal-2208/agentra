@@ -219,6 +219,7 @@ OpenAPI groups endpoints under `health`, `agents` (including `POST /heartbeat`),
 ### `GET /agents/{id}/history` *(Member 2)*
 - **Responses:**
   - `404` if `id` does not exist.
+  - `422` if `id` is not an integer.
   - `200`:
     ```json
     {
@@ -232,15 +233,18 @@ OpenAPI groups endpoints under `health`, `agents` (including `POST /heartbeat`),
       ],
       "seconds_by_status": {
         "active": 120.5,
-        "inactive": 45.0,
-        "fault": 15.0
+        "fault": 15.0,
+        "inactive": 45.0
       },
       "uptime_percent": 66.76
     }
     ```
-  - `rows` are ordered **newest first** (`started_at` descending).
-  - The currently open row has `ended_at: null`, and its elapsed seconds are computed up to `now (UTC)` so live values are never stale.
-  - `uptime_percent = round((active_seconds / total_seconds) * 100, 2)` when `total_seconds > 0`, else `0.0`.
+- **Behavior:**
+  - Strictly read-only (does not modify any database state).
+  - `rows` returns **all** `statushistory` intervals for that agent (no pagination), ordered **newest first** (`started_at` descending, then `id` descending), with UTC `"Z"` ISO-8601 timestamps via `serialize_utc()`.
+  - The currently open row has `ended_at: null`, and its elapsed seconds are computed up to a single `now (UTC)` timestamp captured once per request so all returned values are consistent.
+  - `seconds_by_status` always includes all three keys `"active"`, `"fault"`, and `"inactive"`, starting at `0.0` and rounded to 2 decimal places.
+  - `uptime_percent = round((active_seconds / total_seconds) * 100, 2)` when `total_seconds > 0`, else `0.0` (computed from the three status totals in `seconds_by_status`).
 
 ### `GET /alerts` *(Member 1)*
 - **Query Parameters:**

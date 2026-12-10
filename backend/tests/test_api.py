@@ -20,8 +20,8 @@ def _get_agent(session: Session, name: str) -> Agent:
     return session.exec(select(Agent).where(Agent.name == name)).one()
 
 
-def test_scaffold_health_agents_and_stub(client: TestClient, db_engine) -> None:
-    """Verify /health, seeded GET /agents, initial history rows, and 501 stub routes."""
+def test_scaffold_health_agents_and_history(client: TestClient, db_engine) -> None:
+    """Verify /health, seeded GET /agents, initial history rows, and GET /agents/{id}/history."""
     assert (
         serialize_utc(datetime(2026, 12, 2, 10, 15, 30, tzinfo=timezone.utc))
         == "2026-12-02T10:15:30Z"
@@ -49,7 +49,13 @@ def test_scaffold_health_agents_and_stub(client: TestClient, db_engine) -> None:
         assert all(row.status == "inactive" for row in history_rows)
         assert all(row.ended_at is None for row in history_rows)
 
-    assert client.get("/agents/1/history").status_code == 501
+    history_res = client.get("/agents/1/history")
+    assert history_res.status_code == 200
+    history_body = history_res.json()
+    assert set(history_body.keys()) == {"rows", "seconds_by_status", "uptime_percent"}
+    assert len(history_body["rows"]) == 1
+    assert history_body["rows"][0]["status"] == "inactive"
+    assert history_body["rows"][0]["ended_at"] is None
 
 
 def test_seeding_twice_leaves_three_agents_and_unique_name(db_engine) -> None:

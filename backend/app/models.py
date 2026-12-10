@@ -126,6 +126,14 @@ class AgentRead(BaseModel):
     status_since: Optional[str]
 
 
+class AgentControlResponse(BaseModel):
+    """Response returned by POST /agents/{id}/start, /stop, and /restart."""
+
+    id: int
+    name: str
+    status: str
+
+
 class AlertRead(BaseModel):
     """Serialized alert response with UTC 'Z' timestamp."""
 

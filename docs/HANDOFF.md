@@ -59,6 +59,22 @@ TEST_DATABASE_URL=postgresql+psycopg://YOUR_USER:YOUR_PASSWORD@localhost:5432/ag
 > - If your PostgreSQL password contains special characters, URL-encode them: `@` -> `%40`, `:` -> `%3A`, `/` -> `%2F`, `#` -> `%23`, `?` -> `%3F`, `%` -> `%25`.
 > - For initial testing without external API keys, leave `LLM_PROVIDER=mock`.
 
+### Telegram Setup (Optional)
+Telegram fault alerts are disabled automatically when `TELEGRAM_TOKEN` or `TELEGRAM_CHAT_ID` is empty. To enable them:
+1. Open Telegram, search for **`@BotFather`**, send `/newbot`, and follow the prompts to create a bot. Copy the bot token it gives you (keep it secret).
+2. Open your new bot's chat in Telegram and press **Start** (or send `/start`). Telegram will not let a bot message you until you do this.
+3. Find your numeric **chat ID** by messaging your bot once and opening `https://api.telegram.org/bot<YOUR_TOKEN>/getUpdates` in your browser (replace `<YOUR_TOKEN>` locally — do not share that URL or screenshots of it), then look for `"chat":{"id":...}` in the reply.
+4. Put both placeholder values into your root `.env` file (never commit `.env` or paste real values into chat/issues):
+   ```env
+   TELEGRAM_TOKEN=<your-bot-token>
+   TELEGRAM_CHAT_ID=<your-chat-id>
+   ```
+5. From `agentra\backend`, send a test message:
+   ```powershell
+   .\venv\Scripts\python.exe scripts\send_telegram_test.py
+   ```
+   It prints only `Sent` or a short failure reason and never prints your token or chat ID.
+
 ### Important Windows PowerShell Notes
 - **Virtual environment scripts (`venv` execution policy):** Windows PowerShell blocks `.\venv\Scripts\Activate.ps1` by default (`running scripts is disabled on this system`). You do **not** need to activate the venv if you run tools explicitly with `.\venv\Scripts\python.exe`, `.\venv\Scripts\uvicorn.exe`, `.\venv\Scripts\pytest.exe`, and `.\venv\Scripts\ruff.exe` (recommended!). If you want `Activate.ps1` to work, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once in PowerShell.
 - **`npm.cmd` instead of `npm`:** For the exact same PowerShell script-policy reason, use `npm.cmd install` and `npm.cmd run dev` inside `frontend\` if `npm` is blocked.
@@ -102,6 +118,7 @@ Run all commands below from inside `agentra\backend`:
   - `scripts\send_heartbeat.py`: Sends simulated `POST /heartbeat` requests (`--status ok|error`, `--all`, `--count`, `--interval`).
   - `scripts\ws_listen.py`: Connects to `ws://127.0.0.1:8000/ws` and prints live JSON events with timestamps.
   - `scripts\check_invariants.py`: Read-only check verifying all 6 database relational invariants (`0` on `OK`, `1` on `FAIL`).
+  - `scripts\send_telegram_test.py`: Sends `"Agentra test message"` via `notifier.py` and prints only `Sent` or a short failure reason.
   - `scripts\soak_test.py`: Sends concurrent worker heartbeats plus a 13–17s boundary agent, prints latencies, and checks invariants.
 
 ---
@@ -115,7 +132,7 @@ Run all commands below from inside `agentra\backend`:
 - `seed.py`: Idempotently inserts the 3 default agents and their initial open `"inactive"` history rows.
 - `status.py`: Implements `set_status()` (`SELECT ... FOR UPDATE`), `handle_heartbeat()`, 10s stop cooldown (`mark_stopped`/`clear_stopped`), startup reset, and 5s timeout checker.
 - `ws.py`: `ConnectionManager` broadcasting live JSON events concurrently with per-client locks, timeouts, and clean shutdown.
-- `notifier.py`: Stub `send_telegram_alert()` (**owned by Member 2**).
+- `notifier.py`: Telegram Bot API alert sender `send_telegram_alert()` (**owned by Member 2**).
 - `process_manager.py`: Stub `start`/`stop`/`restart`/`stop_all` subprocess manager (**owned by Member 2**).
 - `main.py`: FastAPI entrypoint (`AgentraAPI`), CORS, lifespan startup/shutdown, `/ws` endpoint, `/health`, `/health/ready`, `500`/`503` handlers, and OpenAPI schema polish.
 - `routers/agents.py`: `GET /agents` returning all agents ordered by `id` with `status_since`.
@@ -140,7 +157,7 @@ Run all commands below from inside `agentra\backend`:
 | **To Build** | Process manager (`start`, `stop`, `restart`, `stop_all`) using `sys.executable` & `Path` | [process_manager.py](file:///d:/Kushal/Projects/agentra/backend/app/process_manager.py) |
 | **To Build** | `POST /agents/{id}/start`, `POST /agents/{id}/stop`, `POST /agents/{id}/restart` (replace `501` stubs) | [control.py](file:///d:/Kushal/Projects/agentra/backend/app/routers/control.py) |
 | **To Build** | `GET /agents/{id}/history` (replace `501` stub) | [history.py](file:///d:/Kushal/Projects/agentra/backend/app/routers/history.py) |
-| **To Build** | `send_telegram_alert()` Bot API call (never log the bot token!) | [notifier.py](file:///d:/Kushal/Projects/agentra/backend/app/notifier.py) |
+| **Done** | `send_telegram_alert()` Bot API call (never log the bot token!) | [notifier.py](file:///d:/Kushal/Projects/agentra/backend/app/notifier.py) |
 | **To Build** | `History.jsx` component (currently placeholder; Recharts donut, uptime %, rows) | [History.jsx](file:///d:/Kushal/Projects/agentra/frontend/src/components/History.jsx) |
 
 ---

@@ -1,8 +1,10 @@
 """Pytest configuration and PostgreSQL test database isolation fixtures."""
 
 from collections.abc import Generator
+from typing import Any
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.engine import Engine, make_url
@@ -62,6 +64,25 @@ def pg_test_engine() -> Generator[Engine, None, None]:
         test_engine.dispose()
         SQLModel.metadata.drop_all(test_engine, tables=AGENTRA_DROP_ORDER)
         test_engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_telegram(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clear Telegram credentials and block real Telegram API calls for every test."""
+    monkeypatch.setattr(config, "TELEGRAM_TOKEN", "")
+    monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", "")
+
+    real_post = requests.post
+
+    def _guarded_post(url: str, *args: Any, **kwargs: Any) -> Any:
+        if "api.telegram.org" in str(url):
+            pytest.fail(
+                "Blocked real Telegram API call in test; "
+                "monkeypatch requests.post with a fake before calling Telegram."
+            )
+        return real_post(url, *args, **kwargs)
+
+    monkeypatch.setattr(requests, "post", _guarded_post)
 
 
 @pytest.fixture()

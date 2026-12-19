@@ -209,3 +209,27 @@ You **may** change core backend code (`app/main.py`, `app/status.py`, `app/confi
 3. **History Endpoint (`routers/history.py`):** Implement `GET /agents/{id}/history` returning newest-first rows, `seconds_by_status` (including live open row duration), `uptime_percent`, and tests.
 4. **Telegram Notifier (`notifier.py`):** Implement `send_telegram_alert()` with `timeout=5`, empty-token no-op, and unit tests.
 5. **History Dashboard Component (`frontend/src/components/History.jsx`):** Build Recharts donut chart, uptime %, and history table matching `CONTRACT.md` Section 5 & 7.
+
+---
+
+## 10. Using Real AI Providers (Groq and Gemini)
+
+By default, `LLM_PROVIDER=mock` runs locally with no network calls and no API key. When you are ready to test real AI calls:
+
+1. **Get a free-tier API key:**
+   - **Groq:** Create an API key in the GroqCloud Console (`https://console.groq.com/keys`).
+   - **Gemini:** Create an API key in Google AI Studio (`https://aistudio.google.com/apikey`).
+2. **Update these three lines in your root `.env` file** (never commit `.env` or share keys):
+   ```env
+   LLM_PROVIDER=groq
+   LLM_API_KEY=<your-api-key>
+   LLM_MODEL=openai/gpt-oss-20b
+   ```
+   *(For Gemini, use `LLM_PROVIDER=gemini`, your Gemini key in `LLM_API_KEY`, and a Gemini model such as `LLM_MODEL=gemini-2.5-flash`.)*
+3. **Verify with a single safe check** from `agentra\backend`:
+   ```powershell
+   .\venv\Scripts\python.exe scripts\check_llm.py
+   ```
+   This prints only the provider, model, elapsed seconds, the first 80 characters of the answer, and `OK` (or `FAILED: <short reason>`), and never prints your key.
+4. **Expected free-tier limits:** Both Groq and Gemini free tiers limit requests per minute (RPM) and requests per day (RPD). Keeping the default `TASK_EVERY=120` (one call every 2 minutes per agent) keeps all 3 agents well below free-tier limits.
+5. **Switch back to `mock` anytime:** Set `LLM_PROVIDER=mock` in `.env` (you can clear `LLM_API_KEY=` or leave it; `mock` makes no network calls).

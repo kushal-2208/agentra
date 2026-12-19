@@ -281,3 +281,46 @@ def test_send_telegram_test_script_output(
     assert "Failed: connection error" in captured.err
     assert FAKE_TOKEN not in captured.err
     assert FAKE_CHAT_ID not in captured.err
+
+
+def test_default_test_setup_fault_alert_makes_no_network_call(
+    client: TestClient,
+    db_engine: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Default test setup clears Telegram credentials and never calls api.telegram.org."""
+    assert config.TELEGRAM_TOKEN == ""
+    assert config.TELEGRAM_CHAT_ID == ""
+
+    with caplog.at_level(logging.WARNING, logger="agentra.notifier"):
+        res = client.post(
+            "/heartbeat",
+            json={
+                "name": "Support Bot",
+                "status": "error",
+                "cpu": 40.0,
+                "memory": 50.0,
+                "error": "default isolation check",
+            },
+        )
+
+    assert res.status_code == 200
+    assert res.json() == {"status": "fault"}
+    assert caplog.records == []
+
+    with Session(db_engine) as session:
+        alerts = session.exec(select(Alert)).all()
+    assert len(alerts) == 1
+    assert alerts[0].message == "Support Bot FAULT: default isolation check"
+
+
+def test_telegram_network_guard_blocks_unmocked_requests_post(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Safety guard in conftest fails if a test hits api.telegram.org without mocking."""
+    monkeypatch.setattr(config, "TELEGRAM_TOKEN", FAKE_TOKEN)
+    monkeypatch.setattr(config, "TELEGRAM_CHAT_ID", FAKE_CHAT_ID)
+
+    with pytest.raises(pytest.fail.Exception, match="Blocked real Telegram API call"):
+        requests.post(FAKE_URL, json={"chat_id": FAKE_CHAT_ID, "text": "hi"}, timeout=5)
+

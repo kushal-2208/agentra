@@ -36,7 +36,7 @@ DEFAULT_MOCK_FAIL_RATE = 0.05
 
 HEARTBEAT_TIMEOUT_SECONDS = 3.0
 LLM_TIMEOUT_SECONDS = 15.0
-LLM_MAX_TOKENS = 150
+DEFAULT_LLM_MAX_TOKENS = 1024
 MAX_ERROR_LENGTH = 200
 
 PROVIDER_URLS: dict[str, str] = {
@@ -94,6 +94,18 @@ def _read_str_env(name: str, default: str) -> str:
     if raw is None or not raw.strip():
         return default
     return raw.strip()
+
+
+def _read_int_env(name: str, default: int) -> int:
+    """Read a positive integer environment variable, falling back to default if invalid."""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 def truncate_error(message: str, max_len: int = MAX_ERROR_LENGTH) -> str:
@@ -168,15 +180,18 @@ def call_openai_compatible_llm(
     if url is None:
         raise LLMCallError(truncate_error(f"Unsupported LLM_PROVIDER: {provider}"))
 
+    max_tokens = _read_int_env("LLM_MAX_TOKENS", DEFAULT_LLM_MAX_TOKENS)
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    payload = {
+    payload: dict[str, object] = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": LLM_MAX_TOKENS,
+        "max_tokens": max_tokens,
     }
+    if provider == "groq" and "gpt-oss" in model.lower():
+        payload["reasoning_effort"] = "low"
 
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=timeout)
@@ -206,11 +221,15 @@ def call_openai_compatible_llm(
 
     try:
         data = response.json()
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise LLMCallError("Invalid API response format") from exc
 
     if not isinstance(content, str) or not content.strip():
+        finish_reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+        if finish_reason == "length":
+            raise LLMCallError("Empty response from API (token limit)")
         raise LLMCallError("Empty response from API")
 
     return " ".join(content.strip().split())

@@ -372,8 +372,9 @@ OpenAPI groups endpoints under `health`, `agents` (including `POST /heartbeat`),
   - The worker thread executes a lightweight role-specific prompt with a **15-second AI call timeout** every `TASK_EVERY = 120` seconds while healthy, and retries after `RETRY_AFTER_FAIL = 30` seconds following a failure.
   - Providers:
     - `mock` (`LLM_PROVIDER=mock`, default): uses no network and no API key; `MOCK_FAIL_RATE=0.05` and `MOCK_DELAY=1` (seconds) are optional defaults/overrides for testing.
-    - `groq`: primary hosted provider using `LLM_MODEL` (default `openai/gpt-oss-20b`).
+    - `groq`: primary hosted provider using `LLM_MODEL` (default `openai/gpt-oss-20b`; sends `"reasoning_effort": "low"` when the model name contains `"gpt-oss"`).
     - `gemini`: backup provider using OpenAI-compatible endpoint `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`.
+    - `LLM_MAX_TOKENS` (default `1024`): optional positive integer override for `max_tokens` sent in LLM requests.
   - Remembers the result of its most recent AI call:
     - While the latest AI call failed (`401`, `429`, `15s` timeout, or simulated error), **every** 5-second heartbeat sends `status: "error"` with that same error message until the next AI call succeeds (and retries every `RETRY_AFTER_FAIL = 30` seconds).
     - Once the next AI call succeeds, the agent resumes sending `status: "ok"` on every 5-second heartbeat and returns to the normal `TASK_EVERY = 120` second interval.

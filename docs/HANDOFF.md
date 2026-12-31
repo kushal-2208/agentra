@@ -225,7 +225,7 @@ By default, `LLM_PROVIDER=mock` runs locally with no network calls and no API ke
    LLM_API_KEY=<your-api-key>
    LLM_MODEL=openai/gpt-oss-20b
    ```
-   *(For Gemini, use `LLM_PROVIDER=gemini`, your Gemini key in `LLM_API_KEY`, and a Gemini model such as `LLM_MODEL=gemini-2.5-flash`.)*
+   *(For Gemini, use `LLM_PROVIDER=gemini`, your Gemini key in `LLM_API_KEY`, and a Gemini model such as `LLM_MODEL=gemini-2.5-flash`. Optional `LLM_MAX_TOKENS` defaults to `1024` so reasoning/thinking models have enough token budget.)*
 3. **Verify with a single safe check** from `agentra\backend`:
    ```powershell
    .\venv\Scripts\python.exe scripts\check_llm.py

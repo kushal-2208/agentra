@@ -178,11 +178,13 @@ def test_error_mapping_for_provider_failures(
     monkeypatch.setenv("LLM_PROVIDER", "groq")
     monkeypatch.setenv("LLM_API_KEY", "secret-test-key-should-never-appear")
     monkeypatch.setenv("LLM_MODEL", "openai/gpt-oss-20b")
+    monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
 
     def fake_post(url: str, headers: dict, json: dict, timeout: float) -> MagicMock:
         assert url == agent_module.PROVIDER_URLS["groq"]
         assert headers["Authorization"] == "Bearer secret-test-key-should-never-appear"
-        assert json["max_tokens"] == 150
+        assert json["max_tokens"] == 1024
+        assert json["reasoning_effort"] == "low"
         assert timeout == 15.0
         if side_effect is not None:
             raise side_effect
@@ -302,3 +304,125 @@ def test_cli_name_default_and_keyboard_interrupt(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(runner, "send_heartbeat", raise_interrupt)
     assert runner.run() == 0
     assert stop_event.is_set()
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected_max_tokens"),
+    [
+        (None, 1024),
+        ("2048", 2048),
+        ("not-a-number", 1024),
+        ("0", 1024),
+    ],
+)
+def test_llm_max_tokens_default_and_override(
+    monkeypatch: pytest.MonkeyPatch,
+    env_value: str | None,
+    expected_max_tokens: int,
+) -> None:
+    """Request payload uses default max_tokens=1024 or valid LLM_MAX_TOKENS override."""
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", "openai/gpt-oss-20b")
+    if env_value is None:
+        monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
+    else:
+        monkeypatch.setenv("LLM_MAX_TOKENS", env_value)
+
+    captured_payload: dict = {}
+
+    def fake_post(url: str, headers: dict, json: dict, timeout: float) -> MagicMock:
+        captured_payload.update(json)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "choices": [{"message": {"content": "Hello world"}, "finish_reason": "stop"}]
+        }
+        return resp
+
+    monkeypatch.setattr(agent_module.requests, "post", fake_post)
+
+    reply = agent_module.call_llm("Support Bot")
+    assert reply == "Hello world"
+    assert captured_payload["max_tokens"] == expected_max_tokens
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "expect_reasoning_effort"),
+    [
+        ("groq", "openai/gpt-oss-20b", True),
+        ("groq", "llama-3.3-70b-versatile", False),
+        ("gemini", "gemini-2.5-flash", False),
+        ("gemini", "openai/gpt-oss-20b", False),
+    ],
+)
+def test_reasoning_effort_sent_only_for_groq_gpt_oss(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    model: str,
+    expect_reasoning_effort: bool,
+) -> None:
+    """reasoning_effort='low' is sent only for groq provider with gpt-oss models."""
+    monkeypatch.setenv("LLM_PROVIDER", provider)
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", model)
+
+    captured_payload: dict = {}
+
+    def fake_post(url: str, headers: dict, json: dict, timeout: float) -> MagicMock:
+        captured_payload.update(json)
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "choices": [{"message": {"content": "Ok"}, "finish_reason": "stop"}]
+        }
+        return resp
+
+    monkeypatch.setattr(agent_module.requests, "post", fake_post)
+
+    agent_module.call_llm("Support Bot")
+    if expect_reasoning_effort:
+        assert captured_payload.get("reasoning_effort") == "low"
+    else:
+        assert "reasoning_effort" not in captured_payload
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected_error"),
+    [
+        (
+            {"message": {"content": ""}, "finish_reason": "length"},
+            "Empty response from API (token limit)",
+        ),
+        (
+            {"message": {"content": "   "}, "finish_reason": "stop"},
+            "Empty response from API",
+        ),
+        (
+            {"message": {"content": ""}},
+            "Empty response from API",
+        ),
+    ],
+)
+def test_empty_response_error_message_includes_token_limit_on_length(
+    monkeypatch: pytest.MonkeyPatch,
+    choice: dict,
+    expected_error: str,
+) -> None:
+    """Empty replies report token limit when finish_reason=='length', else generic message."""
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MODEL", "openai/gpt-oss-20b")
+
+    def fake_post(url: str, headers: dict, json: dict, timeout: float) -> MagicMock:
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"choices": [choice]}
+        return resp
+
+    monkeypatch.setattr(agent_module.requests, "post", fake_post)
+
+    with pytest.raises(agent_module.LLMCallError) as exc_info:
+        agent_module.call_llm("Support Bot")
+
+    assert str(exc_info.value) == expected_error

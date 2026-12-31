@@ -225,7 +225,7 @@ By default, `LLM_PROVIDER=mock` runs locally with no network calls and no API ke
    LLM_API_KEY=<your-api-key>
    LLM_MODEL=openai/gpt-oss-20b
    ```
-   *(For Gemini, use `LLM_PROVIDER=gemini`, your Gemini key in `LLM_API_KEY`, and a Gemini model such as `LLM_MODEL=gemini-2.5-flash`. Optional `LLM_MAX_TOKENS` defaults to `1024` so reasoning/thinking models have enough token budget.)*
+   *(For Gemini, use `LLM_PROVIDER=gemini`, your Gemini key in `LLM_API_KEY`, and a Gemini model such as `LLM_MODEL=gemini-3.5-flash-lite`. Optional `LLM_MAX_TOKENS` defaults to `1024` so reasoning/thinking models have enough token budget.)*
 3. **Verify with a single safe check** from `agentra\backend`:
    ```powershell
    .\venv\Scripts\python.exe scripts\check_llm.py
@@ -233,3 +233,19 @@ By default, `LLM_PROVIDER=mock` runs locally with no network calls and no API ke
    This prints only the provider, model, elapsed seconds, the first 80 characters of the answer, and `OK` (or `FAILED: <short reason>`), and never prints your key.
 4. **Expected free-tier limits:** Both Groq and Gemini free tiers limit requests per minute (RPM) and requests per day (RPD). Keeping the default `TASK_EVERY=120` (one call every 2 minutes per agent) keeps all 3 agents well below free-tier limits.
 5. **Switch back to `mock` anytime:** Set `LLM_PROVIDER=mock` in `.env` (you can clear `LLM_API_KEY=` or leave it; `mock` makes no network calls).
+
+---
+
+## 11. History Component (`frontend/src/components/History.jsx`) — For Member 3
+
+- **Import & usage:**
+  ```jsx
+  import History from './components/History'
+
+  <History agentId={selectedAgentId} refreshKey={historyRefreshKey} />
+  ```
+- **Props:**
+  - `agentId` (`number | null | undefined`): The selected agent's ID. When missing, the component shows a prompt to select an agent.
+  - `refreshKey` (`number`): Increment this whenever the selected agent's status changes (for example after clicking Start/Stop/Restart or when a WebSocket `status` event arrives for that agent) so `History` re-fetches `GET /agents/{id}/history`.
+- **API base URL:** Uses `import.meta.env.VITE_API_URL`, falling back to `http://127.0.0.1:8000` when unset.
+- **Standalone preview page:** Start the frontend dev server from `frontend\` with `npm.cmd run dev` and open `http://localhost:5173/history-preview.html` to test `History` independently with an agent picker (`1`, `2`, `3`) and a `Refresh` button.

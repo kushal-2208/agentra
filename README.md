@@ -54,11 +54,15 @@ agentra/
 │   └── agent.py          # Single agent script launched with agent name argument
 └── frontend/
     ├── vite.config.js    # Vite + Tailwind CSS v4 plugin
+    ├── history-preview.html # Standalone History component preview (Member 2)
     └── src/
         ├── App.jsx       # Main React dashboard
         ├── index.css     # Tailwind v4 entry
+        ├── dev/
+        │   └── historyPreview.jsx # Preview harness for History.jsx
         └── components/
-            └── History.jsx # Per-agent history & uptime view (Member 2)
+            ├── History.jsx        # Per-agent history & uptime view (Member 2)
+            └── historyHelpers.js  # Pure formatting & chart helpers for History.jsx
 ```
 
 ---
